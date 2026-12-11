@@ -89,6 +89,7 @@ type StorageGridSpec struct {
 	// Possible values:
 	// - "Disabled": (default) No prefixing.
 	// - "Namespace": Namespace is added as a prefix (e.g., "namespace-tenant").
+	// Names longer than 64 characters are cut to 55 and suffixed with a hash of the full name.
 	// +kubebuilder:validation:Enum=Disabled;Namespace
 	// +kubebuilder:default="Disabled"
 	TenantPrefix TenantPrefix `json:"tenantPrefix,omitempty"`

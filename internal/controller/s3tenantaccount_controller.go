@@ -905,8 +905,8 @@ func (r *S3TenantAccountReconciler) reconcileTenantName(ctx context.Context, rct
 		tenantName = rctx.S3Tenant.Name
 	}
 
-	// combine prefix and name if prefix is set.
-	tenantName = fmt.Sprintf("%s%s", prefix, tenantName)
+	// combine prefix and name, shortened to what StorageGrid accepts.
+	tenantName = grid.BackendTenantName(prefix + tenantName)
 
 	if rctx.Account.Status.DesiredTenantBackendName != &tenantName {
 		log.V(1).Info(fmt.Sprintf("Setting desired tenant backend name %s", tenantName))

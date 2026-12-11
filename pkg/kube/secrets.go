@@ -47,6 +47,10 @@ func FetchCredentialsFromSecret(ctx context.Context, k8sClient client.Client, na
 
 	username = string(secret.Data["username"])
 	password = string(secret.Data["password"])
+	if username == "" || password == "" {
+		// An empty login reaches the grid and comes back as a misleading 401.
+		return "", "", fmt.Errorf("secret %s/%s must contain non-empty keys \"username\" and \"password\"", namespace, secretName)
+	}
 	return username, password, nil
 }
 
@@ -59,6 +63,9 @@ func FetchKeyPairFromSecret(ctx context.Context, k8sClient client.Client, namesp
 
 	accessKeyId = string(secret.Data["accessKey"])
 	secretAccessKey = string(secret.Data["secretKey"])
+	if accessKeyId == "" || secretAccessKey == "" {
+		return "", "", fmt.Errorf("secret %s/%s must contain non-empty keys \"accessKey\" and \"secretKey\"", namespace, secretName)
+	}
 	return accessKeyId, secretAccessKey, nil
 }
 

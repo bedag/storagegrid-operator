@@ -493,7 +493,7 @@ func (r *StorageGridReconciler) reconcileGridHealth(ctx context.Context, rctx *s
 	log := log.FromContext(ctx)
 
 	log.V(1).Info("Checking grid health")
-	isOperative, err := grid.IsOperative(ctx, rctx.GridClient, rctx.SG.Spec.MaxUnavailableNodes)
+	reasons, err := grid.GetOperativeReason(ctx, rctx.GridClient, rctx.SG.Spec.MaxUnavailableNodes)
 	if err != nil {
 		log.Error(err, "Failed to check grid health")
 		r.emitEvent(rctx, corev1.EventTypeWarning, EventGridHealthCheckFailed,
@@ -501,36 +501,19 @@ func (r *StorageGridReconciler) reconcileGridHealth(ctx context.Context, rctx *s
 		return err
 	}
 
-	// Check previous health state
+	if len(reasons) > 0 {
+		log.V(1).Info("Grid health issues found", "reasons", reasons)
+		r.emitEvent(rctx, corev1.EventTypeWarning, EventGridUnhealthy,
+			fmt.Sprintf("StorageGrid is unhealthy: %v", reasons))
+		return fmt.Errorf("grid is not healthy, reasons: %v", reasons)
+	}
+
+	log.V(1).Info("Grid is healthy and operative")
+	// Emit recovery event if grid was previously unhealthy.
 	reachableCondition := meta.FindStatusCondition(rctx.SG.Status.Conditions, s3v1alpha1.ConditionTypeReachable)
-	wasHealthy := reachableCondition != nil && reachableCondition.Status == metav1.ConditionTrue
-
-	if isOperative {
-		log.V(1).Info("Grid is healthy and operative")
-		// Emit recovery event if grid was previously unhealthy
-		if !wasHealthy && reachableCondition != nil {
-			r.emitEvent(rctx, corev1.EventTypeNormal, EventGridHealthRecovered,
-				"StorageGrid has recovered and is now healthy")
-		}
-	} else {
-		log.V(1).Info("Grid is not healthy or operative, checking for reasons")
-		reasons, err := grid.GetOperativeReason(ctx, rctx.GridClient, rctx.SG.Spec.MaxUnavailableNodes)
-		if err != nil {
-			log.Error(err, "Failed to get reason for grid health issues")
-			return fmt.Errorf("failed to get reason for grid health issues: %w", err)
-		}
-
-		if len(reasons) > 0 {
-			log.V(1).Info("Grid health issues found", "reasons", reasons)
-			r.emitEvent(rctx, corev1.EventTypeWarning, EventGridUnhealthy,
-				fmt.Sprintf("StorageGrid is unhealthy: %v", reasons))
-			return fmt.Errorf("grid is not healthy, reasons: %v", reasons)
-		} else {
-			log.V(1).Info("Grid is considered not healthy but no specific issues found, please check the grid manually")
-			r.emitEvent(rctx, corev1.EventTypeWarning, EventGridUnhealthy,
-				"StorageGrid is unhealthy but no specific issues identified")
-			return fmt.Errorf("grid is not healthy but no specific issues found, please check the grid manually")
-		}
+	if reachableCondition != nil && reachableCondition.Status != metav1.ConditionTrue {
+		r.emitEvent(rctx, corev1.EventTypeNormal, EventGridHealthRecovered,
+			"StorageGrid has recovered and is now healthy")
 	}
 
 	return nil

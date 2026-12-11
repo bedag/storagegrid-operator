@@ -905,8 +905,8 @@ func (r *S3TenantAccountReconciler) reconcileTenantName(ctx context.Context, rct
 		tenantName = rctx.S3Tenant.Name
 	}
 
-	// combine prefix and name if prefix is set.
-	tenantName = fmt.Sprintf("%s%s", prefix, tenantName)
+	// combine prefix and name, shortened to what StorageGrid accepts.
+	tenantName = grid.BackendTenantName(prefix + tenantName)
 
 	if rctx.Account.Status.DesiredTenantBackendName != &tenantName {
 		log.V(1).Info(fmt.Sprintf("Setting desired tenant backend name %s", tenantName))
@@ -1091,7 +1091,7 @@ func (r *S3TenantAccountReconciler) fetchTenant(ctx context.Context, rctx *accou
 		log.Error(err, "Failed to fetch tenant")
 
 		// if it's missing on the backend we need to set bucketCount and objectCount to 0 to allow tenant deletion.
-		if err.Error() == grid.ErrTenantNotFound {
+		if strings.HasPrefix(err.Error(), grid.ErrTenantNotFound) {
 			log.Info("Tenant does not exist on the backend, setting bucketCount and objectCount to 0")
 			rctx.Account.Status.TenantUsage.BucketCount = 0
 			rctx.Account.Status.TenantUsage.ObjectCount = 0

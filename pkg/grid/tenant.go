@@ -18,6 +18,8 @@ package grid
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 
 	"github.com/bedag/storagegrid-sdk-go/models"
@@ -361,4 +363,17 @@ func DeleteTenant(ctx context.Context, tenantId string, gridClient *GridClient) 
 	}
 
 	return gridClient.Tenant().Delete(ctx, tenantId)
+}
+
+// maxTenantNameLength is the longest tenant name StorageGrid accepts; longer names are rejected with a 422.
+const maxTenantNameLength = 64
+
+// BackendTenantName shortens name to fit StorageGrid's limit. A hash of the full name replaces
+// the cut-off tail, so long names sharing a prefix stay distinct and the result is stable.
+func BackendTenantName(name string) string {
+	if len(name) <= maxTenantNameLength {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return name[:maxTenantNameLength-9] + "-" + hex.EncodeToString(sum[:])[:8]
 }

@@ -33,6 +33,11 @@ const (
 	PhaseBound            Phase = "Bound"
 )
 
+// TenantPhases lists every phase the controllers set; the Phase enum marker below must allow each one.
+var TenantPhases = []Phase{
+	PhasePending, PhaseReady, PhaseFailed, PhaseDeleting, PhaseInProgress, PhaseRetainThenDelete, PhaseBound,
+}
+
 // CommonTenantSpec defines the common fields for S3Tenant and S3TenantAccount.
 type CommonTenantSpec struct {
 	// Name to identify the S3 Tenant in the backned.
@@ -145,11 +150,10 @@ type CommonTenantStatus struct {
 	// - "Failed": The tenant creation failed.
 	// - "Deleting": The tenant is being deleted.
 	// - "InProgress": The tenant is being updated.
-	// - "Retaining": The tenant is being retained after deletion.
-	// - "RetainWait": The tenant is retained until deletion timestamp is reached.
+	// - "RetainThenDelete": The tenant is retained until its retention period ends, then deleted.
 	// - "Bound": The S3Tenant is bound to the S3TenantAccount and is ready to use.
 	// +kubebuilder:default="Pending"
-	// +kubebuilder:validation:Enum=Pending;Ready;Failed;Deleting;InProgress;Retaining;RetainWait;Bound
+	// +kubebuilder:validation:Enum=Pending;Ready;Failed;Deleting;InProgress;RetainThenDelete;Bound
 	Phase Phase `json:"phase,omitempty"`
 
 	// Usage of the S3 Tenant.

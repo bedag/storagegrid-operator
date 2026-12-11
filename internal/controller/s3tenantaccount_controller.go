@@ -1091,7 +1091,7 @@ func (r *S3TenantAccountReconciler) fetchTenant(ctx context.Context, rctx *accou
 		log.Error(err, "Failed to fetch tenant")
 
 		// if it's missing on the backend we need to set bucketCount and objectCount to 0 to allow tenant deletion.
-		if err.Error() == grid.ErrTenantNotFound {
+		if strings.HasPrefix(err.Error(), grid.ErrTenantNotFound) {
 			log.Info("Tenant does not exist on the backend, setting bucketCount and objectCount to 0")
 			rctx.Account.Status.TenantUsage.BucketCount = 0
 			rctx.Account.Status.TenantUsage.ObjectCount = 0

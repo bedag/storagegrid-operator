@@ -462,11 +462,11 @@ func (r *S3TenantAccountReconciler) reconcileS3TenantReference(ctx context.Conte
 		}
 	}
 
-	// Check if the S3Tenant is being deleted (has deletion timestamp)
+	// A deleting S3Tenant stays bound while it waits for its buckets: they still need the
+	// credential secrets in its namespace to finalize. Its finalizer clears spec.S3TenantRef
+	// once they are gone, and the branch above then unbinds the account.
 	if !rctx.S3Tenant.DeletionTimestamp.IsZero() {
-		log.V(1).Info("S3Tenant is being deleted (has deletion timestamp), treating as deleted")
-		r.reconcileDeletedTenant(ctx, rctx)
-		return nil
+		log.V(1).Info("S3Tenant is being deleted, keeping binding until it releases the account")
 	}
 
 	// once fetched, we need to always update the S3TenantRef in the account status.
@@ -1361,9 +1361,12 @@ func (r *S3TenantAccountReconciler) updateSecretRef(
 			"newName", newRef.Name,
 			"newNamespace", newRef.Namespace)
 		if err := kube.RemoveSecretFinalizer(ctx, r.Client, (*statusRef).Namespace, (*statusRef).Name); err != nil {
-			log.Error(err, "Failed to remove finalizer from old secret",
+			// Keep the old reference: once it moves, nothing removes this finalizer and the
+			// secret's namespace can never finish terminating. The next reconcile retries.
+			log.Error(err, "Failed to remove finalizer from old secret, keeping reference to retry",
 				"name", (*statusRef).Name,
 				"namespace", (*statusRef).Namespace)
+			return
 		}
 		if err := kube.DeleteSecret(ctx, r.Client, (*statusRef).Namespace, (*statusRef).Name); err != nil {
 			log.Error(err, "Failed to delete old secret",
@@ -1622,6 +1625,13 @@ func (r *S3TenantAccountReconciler) reconcileTenantAdminCredentials(ctx context.
 		return nil
 	}
 
+	// Buckets need this secret to finalize, so namespace teardown must not delete it first.
+	// Added here rather than only at creation so secrets created by older versions get it too.
+	// Non-fatal: the API rejects new finalizers on a secret that is already being deleted.
+	if err := kube.AddSecretFinalizer(ctx, r.Client, rctx.Account.Status.AdminSecretRef.Namespace, rctx.Account.Status.AdminSecretRef.Name); err != nil {
+		log.Error(err, "Failed to add finalizer to admin credentials secret")
+	}
+
 	log.V(1).Info("Admin credentials secret exists, checking if reset was requested")
 
 	// if the annotation is set to recreate the tenant keypairs a new keypair needs to be created.
@@ -1686,6 +1696,12 @@ func (r *S3TenantAccountReconciler) createTenantAdminCredentials(ctx context.Con
 	err = kube.CreateCredentialSecret(ctx, r.Client, rctx.Account.Status.AdminSecretRef.Namespace, rctx.Account.Status.AdminSecretRef.Name, username, password, owner, ownerKind)
 	if err != nil {
 		log.Error(err, "Failed to create secret")
+		return err
+	}
+
+	// Add protective finalizer to admin secret to prevent premature deletion during namespace teardown.
+	if err := kube.AddSecretFinalizer(ctx, r.Client, rctx.Account.Status.AdminSecretRef.Namespace, rctx.Account.Status.AdminSecretRef.Name); err != nil {
+		log.Error(err, "Failed to add finalizer to admin credentials secret")
 		return err
 	}
 
@@ -1942,18 +1958,16 @@ func (r *S3TenantAccountReconciler) mapTenantClassToAccounts(ctx context.Context
 func (r *S3TenantAccountReconciler) removeSecretFinalizers(ctx context.Context, rctx *accountReconcileContext) error {
 	log := log.FromContext(ctx)
 
-	// Remove finalizer from root secret if present.
-	if rctx.Account.Status.RootSecretRef != nil && rctx.Account.Status.RootSecretRef.Name != "" {
-		if err := kube.RemoveSecretFinalizer(ctx, r.Client, rctx.Account.Status.RootSecretRef.Namespace, rctx.Account.Status.RootSecretRef.Name); err != nil {
-			log.Error(err, "Failed to remove finalizer from root secret")
-			return err
+	for _, ref := range []*corev1.ObjectReference{
+		rctx.Account.Status.RootSecretRef,
+		rctx.Account.Status.AdminSecretRef,
+		rctx.Account.Status.S3AdminKeysSecretRef,
+	} {
+		if ref == nil || ref.Name == "" {
+			continue
 		}
-	}
-
-	// Remove finalizer from S3 admin keys secret if present.
-	if rctx.Account.Status.S3AdminKeysSecretRef != nil && rctx.Account.Status.S3AdminKeysSecretRef.Name != "" {
-		if err := kube.RemoveSecretFinalizer(ctx, r.Client, rctx.Account.Status.S3AdminKeysSecretRef.Namespace, rctx.Account.Status.S3AdminKeysSecretRef.Name); err != nil {
-			log.Error(err, "Failed to remove finalizer from S3 admin keys secret")
+		if err := kube.RemoveSecretFinalizer(ctx, r.Client, ref.Namespace, ref.Name); err != nil {
+			log.Error(err, "Failed to remove finalizer from secret", "name", ref.Name, "namespace", ref.Namespace)
 			return err
 		}
 	}
@@ -2153,6 +2167,14 @@ func (r *S3TenantAccountReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			PredicateWithoutStatusChange(),
 		)).
 		Owns(&corev1.Secret{}).
+		// Unbind as soon as the S3Tenant is gone, also when it left without its finalizer
+		// releasing the account; otherwise the account reads Bound until the next resync.
+		Owns(&s3v1alpha1.S3Tenant{}, builder.WithPredicates(predicate.Funcs{
+			CreateFunc:  func(event.CreateEvent) bool { return false },
+			UpdateFunc:  func(event.UpdateEvent) bool { return false },
+			DeleteFunc:  func(event.DeleteEvent) bool { return true },
+			GenericFunc: func(event.GenericEvent) bool { return false },
+		})).
 		Watches(
 			&s3v1alpha1.S3TenantClass{},
 			handler.EnqueueRequestsFromMapFunc(r.mapTenantClassToAccounts),

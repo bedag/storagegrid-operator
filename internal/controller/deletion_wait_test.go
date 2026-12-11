@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	s3v1alpha1 "github.com/bedag/storagegrid-operator/api/v1alpha1"
+	"github.com/bedag/storagegrid-operator/pkg/kube"
 )
 
 // bucketTenantIndexKey mirrors the index registered by S3TenantReconciler.SetupWithManager.
@@ -803,5 +804,120 @@ var _ = Describe("Waking the account when its tenant's buckets change", func() {
 		r := newAccountReconciler(&s3v1alpha1.S3TenantAccount{ObjectMeta: metav1.ObjectMeta{Name: "unbound"}})
 		Expect(r.mapBucketToAccount(ctx, bucketFor("logs", "my-tenant"))).To(BeEmpty())
 		Expect(r.mapBucketToAccount(ctx, &s3v1alpha1.S3Tenant{})).To(BeNil())
+	})
+})
+
+var _ = Describe("Credential secrets survive namespace teardown", func() {
+	ctx := context.Background()
+
+	newAccountReconciler := func(objs ...client.Object) *S3TenantAccountReconciler {
+		return &S3TenantAccountReconciler{
+			Client: fake.NewClientBuilder().
+				WithScheme(scheme.Scheme).
+				WithObjects(objs...).
+				WithStatusSubresource(&s3v1alpha1.S3TenantAccount{}).
+				Build(),
+			Scheme:   scheme.Scheme,
+			Recorder: record.NewFakeRecorder(10),
+		}
+	}
+
+	adminSecret := func(finalizers ...string) *corev1.Secret {
+		return &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "t-admin-credentials", Namespace: "default", Finalizers: finalizers},
+			Data:       map[string][]byte{"username": []byte("admin"), "password": []byte("pw")},
+		}
+	}
+
+	accountWithAdminSecret := func() *s3v1alpha1.S3TenantAccount {
+		return &s3v1alpha1.S3TenantAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: "acct"},
+			Status: s3v1alpha1.S3TenantAccountStatus{
+				CommonTenantStatus: s3v1alpha1.CommonTenantStatus{
+					AdminSecretRef: &corev1.ObjectReference{Name: "t-admin-credentials", Namespace: "default"},
+				},
+			},
+		}
+	}
+
+	It("keeps the account bound while its S3Tenant waits for buckets", func() {
+		tenant := deletingTenant("waiting-tenant")
+		account := &s3v1alpha1.S3TenantAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: "acct"},
+			Spec: s3v1alpha1.S3TenantAccountSpec{
+				S3TenantRef: &corev1.ObjectReference{Name: "waiting-tenant", Namespace: "default"},
+			},
+			Status: s3v1alpha1.S3TenantAccountStatus{
+				S3TenantRef: &corev1.ObjectReference{Name: "waiting-tenant", Namespace: "default"},
+			},
+		}
+		rctx := &accountReconcileContext{Account: account, S3Tenant: &s3v1alpha1.S3Tenant{}}
+		r := newAccountReconciler(tenant, account)
+
+		Expect(r.reconcileS3TenantReference(ctx, rctx)).To(Succeed())
+
+		Expect(account.Spec.S3TenantRef).NotTo(BeNil())
+		Expect(account.Status.S3TenantRef).NotTo(BeNil())
+		Expect(meta.IsStatusConditionTrue(account.Status.Conditions, s3v1alpha1.ConditionTypeBound)).To(BeTrue())
+	})
+
+	It("does not ping-pong spec.S3TenantRef with a deleting S3Tenant that claims the account", func() {
+		tenant := deletingTenant("legacy")
+		tenant.Spec.S3TenantAccountRef = &corev1.LocalObjectReference{Name: "imported"}
+		account := &s3v1alpha1.S3TenantAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: "imported"},
+			Spec: s3v1alpha1.S3TenantAccountSpec{
+				CommonTenantSpec: s3v1alpha1.CommonTenantSpec{StorageGridRef: corev1.LocalObjectReference{Name: "test-grid"}},
+			},
+		}
+		c := fake.NewClientBuilder().
+			WithScheme(scheme.Scheme).
+			WithObjects(tenant, account).
+			WithStatusSubresource(&s3v1alpha1.S3TenantAccount{}, &s3v1alpha1.S3Tenant{}).
+			Build()
+		tr := &S3TenantReconciler{Client: c, Scheme: scheme.Scheme, Recorder: record.NewFakeRecorder(100)}
+		ar := &S3TenantAccountReconciler{Client: c, Scheme: scheme.Scheme, Recorder: record.NewFakeRecorder(100)}
+
+		// One pass of each controller, as the watches would trigger them, returning the account's resourceVersion.
+		round := func() string {
+			Expect(tr.claimExistingAccount(ctx, &tenantReconcileContext{S3Tenant: tenant})).To(Succeed())
+			acct := &s3v1alpha1.S3TenantAccount{}
+			Expect(c.Get(ctx, client.ObjectKey{Name: "imported"}, acct)).To(Succeed())
+			rctx := &accountReconcileContext{Account: acct, S3Tenant: &s3v1alpha1.S3Tenant{}}
+			Expect(ar.reconcileS3TenantReference(ctx, rctx)).To(Succeed())
+			if rctx.ObjectUpdated {
+				Expect(c.Update(ctx, acct)).To(Succeed())
+			}
+			Expect(c.Get(ctx, client.ObjectKey{Name: "imported"}, acct)).To(Succeed())
+			Expect(acct.Spec.S3TenantRef).NotTo(BeNil())
+
+			return acct.ResourceVersion
+		}
+
+		settled := round()
+		Expect(round()).To(Equal(settled))
+		Expect(round()).To(Equal(settled))
+	})
+
+	It("adds the protective finalizer to an existing admin credentials secret", func() {
+		account := accountWithAdminSecret()
+		r := newAccountReconciler(account, adminSecret())
+
+		Expect(r.reconcileTenantAdminCredentials(ctx, &accountReconcileContext{Account: account})).To(Succeed())
+
+		secret := &corev1.Secret{}
+		Expect(r.Get(ctx, client.ObjectKey{Name: "t-admin-credentials", Namespace: "default"}, secret)).To(Succeed())
+		Expect(secret.Finalizers).To(ContainElement(kube.SecretFinalizer))
+	})
+
+	It("releases the admin credentials secret when the account is finalized", func() {
+		account := accountWithAdminSecret()
+		r := newAccountReconciler(account, adminSecret(kube.SecretFinalizer))
+
+		Expect(r.removeSecretFinalizers(ctx, &accountReconcileContext{Account: account})).To(Succeed())
+
+		secret := &corev1.Secret{}
+		Expect(r.Get(ctx, client.ObjectKey{Name: "t-admin-credentials", Namespace: "default"}, secret)).To(Succeed())
+		Expect(secret.Finalizers).NotTo(ContainElement(kube.SecretFinalizer))
 	})
 })

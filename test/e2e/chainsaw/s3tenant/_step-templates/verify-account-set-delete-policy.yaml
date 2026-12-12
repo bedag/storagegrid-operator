@@ -47,3 +47,19 @@ spec:
           spec:
             tenantDeletionPolicy:
               policy: Delete
+  # Runs when the test ends, after the cleanup of later steps. Deleting the S3Tenant here covers a
+  # test that failed before its own delete step, and waiting for the account makes a backend tenant
+  # that was left behind fail the run instead of leaking onto the grid unnoticed.
+  cleanup:
+    - delete:
+        ref:
+          apiVersion: s3.bedag.ch/v1alpha1
+          kind: S3Tenant
+          name: ($tenantName)
+    - wait:
+        apiVersion: s3.bedag.ch/v1alpha1
+        kind: S3TenantAccount
+        name: ($accountName)
+        timeout: 5m
+        for:
+          deletion: {}

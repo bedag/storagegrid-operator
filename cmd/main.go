@@ -33,6 +33,8 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -341,11 +343,20 @@ func main() {
 		operatorNamespace = defaultOperatorNamespace
 	}
 
+	// Identifies this cluster in tenant descriptions when the StorageGrid sets no clusterName.
+	var kubeSystem corev1.Namespace
+	if err := mgr.GetAPIReader().Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &kubeSystem); err != nil {
+		setupLog.Error(err, "unable to read the kube-system namespace UID")
+		os.Exit(1)
+	}
+
 	if err = (&controller.S3TenantAccountReconciler{
 		Client:            mgr.GetClient(),
+		APIReader:         mgr.GetAPIReader(),
 		Scheme:            mgr.GetScheme(),
 		Recorder:          mgr.GetEventRecorderFor("s3tenantaccount-controller"),
 		OperatorNamespace: operatorNamespace,
+		ClusterUID:        string(kubeSystem.UID),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "S3TenantAccount")
 		os.Exit(1)

@@ -25,11 +25,13 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -47,9 +49,13 @@ import (
 // S3TenantAccountReconciler reconciles a S3TenantAccount object.
 type S3TenantAccountReconciler struct {
 	client.Client
+	// APIReader reads around the cache where a stale read would cause a duplicate backend tenant.
+	APIReader         client.Reader
 	Scheme            *runtime.Scheme
 	Recorder          record.EventRecorder
 	OperatorNamespace string // Namespace where the operator is running, used for creating secrets
+	// ClusterUID is the kube-system namespace UID, naming this cluster when the StorageGrid sets no clusterName.
+	ClusterUID string
 }
 
 type accountReconcileContext struct {
@@ -94,6 +100,7 @@ const (
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=s3.bedag.ch,resources=s3tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to.
 // move the current state of the cluster closer to the desired state.
@@ -250,13 +257,6 @@ func (r *S3TenantAccountReconciler) doReconcile(ctx context.Context, rctx *accou
 	err = r.reconcileS3TenantClass(ctx, rctx)
 	if err != nil {
 		r.setCondition(rctx.Account, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "TenantClassReconcileFailed", fmt.Sprintf("Failed to reconcile tenant class: %s", err.Error()))
-		return err
-	}
-
-	// check for recreate annotation
-	err = r.reconcileRecreateAnnotation(ctx, rctx)
-	if err != nil {
-		r.setCondition(rctx.Account, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "RecreateAnnotationReconcileFailed", fmt.Sprintf("Failed on reconciling recreate annotation: %s", err.Error()))
 		return err
 	}
 
@@ -895,6 +895,10 @@ func (r *S3TenantAccountReconciler) reconcileTenantName(ctx context.Context, rct
 			prefix = fmt.Sprintf("%s-", rctx.S3Tenant.Namespace)
 		}
 	}
+	if rctx.SG.Spec.TenantPrefix == s3v1alpha1.TenantPrefixCluster {
+		// CRD validation requires clusterName with this prefix.
+		prefix = rctx.SG.Spec.ClusterName + "-"
+	}
 
 	// use resource name as default tenant name.
 	tenantName := rctx.Account.Name
@@ -948,46 +952,7 @@ func (r *S3TenantAccountReconciler) reconcileTenantDescription(ctx context.Conte
 	log := log.FromContext(ctx)
 	log.V(1).Info("Reconciling tenant description")
 
-	namespace := r.OperatorNamespace
-	if rctx.S3Tenant != nil {
-		namespace = rctx.S3Tenant.Namespace
-	}
-
-	// combine default fields for the description.
-	userDescription := ""
-	if rctx.Account.Spec.Description != nil {
-		userDescription = *rctx.Account.Spec.Description
-	}
-
-	description := map[string]string{
-		// USER FIELDS
-		"user_description": userDescription,
-
-		// OPERATOR MANAGED FIELDS
-		"managed_by":           "storagegrid-operator",
-		"cr_uid":               string(rctx.Account.UID),
-		"cr_name":              rctx.Account.Name,
-		"kubernetes_namespace": namespace,
-		"last_reconciled":      time.Now().Format(time.RFC3339),
-	}
-
-	// add any additional metadata specified by the user.
-	if rctx.Account.Spec.AdditionalTenantMetadata != nil {
-		for key, value := range rctx.Account.Spec.AdditionalTenantMetadata {
-			description[key] = value
-		}
-	}
-
-	// convert the description to a string.
-	descriptionStr := ""
-	for key, value := range description {
-		if descriptionStr == "" {
-			descriptionStr = fmt.Sprintf("%s:%s ", key, value)
-			continue
-		}
-
-		descriptionStr = fmt.Sprintf("%s\n%s:%s ", descriptionStr, key, value)
-	}
+	descriptionStr := r.buildTenantDescription(rctx)
 
 	// update description if changed.
 	if &rctx.Account.Status.Description != &descriptionStr {
@@ -1011,6 +976,40 @@ func (r *S3TenantAccountReconciler) reconcileTenantDescription(ctx context.Conte
 	}
 
 	return nil
+}
+
+// clusterName names this cluster on a grid that several clusters may share.
+func (r *S3TenantAccountReconciler) clusterName(rctx *accountReconcileContext) string {
+	if rctx.SG.Spec.ClusterName != "" {
+		return rctx.SG.Spec.ClusterName
+	}
+	return r.ClusterUID
+}
+
+// buildTenantDescription renders the ownership metadata stored in the tenant's description.
+// It is written at creation already, so a tenant whose ID never reached the status can still
+// be found by its cr_uid.
+func (r *S3TenantAccountReconciler) buildTenantDescription(rctx *accountReconcileContext) string {
+	namespace := r.OperatorNamespace
+	if rctx.S3Tenant != nil {
+		namespace = rctx.S3Tenant.Namespace
+	}
+
+	description := map[string]string{}
+	// User metadata goes in first so it can never override the ownership fields below.
+	for key, value := range rctx.Account.Spec.AdditionalTenantMetadata {
+		description[key] = string(value)
+	}
+
+	description["user_description"] = ptr.Deref(rctx.Account.Spec.Description, "")
+	description["managed_by"] = "storagegrid-operator"
+	description["cr_uid"] = string(rctx.Account.UID)
+	description["cluster"] = r.clusterName(rctx)
+	description["cr_name"] = rctx.Account.Name
+	description["kubernetes_namespace"] = namespace
+	description["last_reconciled"] = time.Now().Format(time.RFC3339)
+
+	return grid.FormatTenantMetadata(description)
 }
 
 func (r *S3TenantAccountReconciler) reconcileGridEndpoint(ctx context.Context, rctx *accountReconcileContext) {
@@ -1091,7 +1090,7 @@ func (r *S3TenantAccountReconciler) fetchTenant(ctx context.Context, rctx *accou
 		log.Error(err, "Failed to fetch tenant")
 
 		// if it's missing on the backend we need to set bucketCount and objectCount to 0 to allow tenant deletion.
-		if strings.HasPrefix(err.Error(), grid.ErrTenantNotFound) {
+		if grid.IsTenantNotFound(err) {
 			log.Info("Tenant does not exist on the backend, setting bucketCount and objectCount to 0")
 			rctx.Account.Status.TenantUsage.BucketCount = 0
 			rctx.Account.Status.TenantUsage.ObjectCount = 0
@@ -1105,59 +1104,87 @@ func (r *S3TenantAccountReconciler) fetchTenant(ctx context.Context, rctx *accou
 	return nil
 }
 
-func (r *S3TenantAccountReconciler) reconcileRecreateAnnotation(ctx context.Context, rctx *accountReconcileContext) error {
-	log := log.FromContext(ctx)
-
-	// check if annotations exist and exit if unset.
-	if rctx.Account.Annotations == nil {
-		return nil
-	}
-
-	if _, ok := rctx.Account.Annotations[s3v1alpha1.AnnotationRecreateTenant]; ok {
-		log.V(1).Info("Recreate tenant annotation found, recreating tenant")
-
-		// remove tenant created condition to allow re-creation.
-		meta.RemoveStatusCondition(&rctx.Account.Status.Conditions, s3v1alpha1.ConditionTypeCreated)
-
-		// remove the annotation.
-		delete(rctx.Account.Annotations, s3v1alpha1.AnnotationRecreateTenant)
-		log.V(1).Info("Successfully recreated credentials and removed annotation")
-
-		rctx.ObjectUpdated = true
-	}
-
-	return nil
-}
-
 func (r *S3TenantAccountReconciler) reconcileCreate(ctx context.Context, rctx *accountReconcileContext) error {
 	log := log.FromContext(ctx)
+	name := *rctx.Account.Status.DesiredTenantBackendName
+	secretRef := rctx.Account.Status.RootSecretRef
 
-	log.V(1).Info("Tenant does not exist yet, creating it")
-	r.emitEvent(rctx, corev1.EventTypeNormal, EventTenantCreating,
-		fmt.Sprintf("Creating tenant '%s' in StorageGrid backend", *rctx.Account.Status.DesiredTenantBackendName))
-
-	// initial description will include some details about the account in case the reconcileDescription fails later.
-	initialDescription := fmt.Sprintf("Created by storagegrid-operator for S3TenantAccount %s in namespace %s at %s", rctx.Account.Name, rctx.Account.Namespace, time.Now().Format(time.RFC3339))
-
-	tenantID, password, err := grid.CreateTenant(ctx, *rctx.Account.Status.DesiredTenantBackendName, initialDescription, rctx.Account.Spec.StorageQuota.Value(), desiredAllowComplianceMode(rctx.Account.Spec.S3ObjectLock), desiredMaxRetentionDays(rctx.Account.Spec.S3ObjectLock, rctx.SG), rctx.GridClient)
-	if err != nil {
-		r.emitEvent(rctx, corev1.EventTypeWarning, EventTenantCreateFailed,
-			fmt.Sprintf("Failed to create tenant: %v", err))
-		log.Error(err, "Failed to create tenant")
-		return err
+	// The root password is stored before the tenant exists, so a create interrupted after the
+	// backend call still leaves a tenant whose password we know, and a retry reuses it. The
+	// read bypasses the cache: a stale miss would replace the password an earlier attempt used.
+	password := grid.GenerateRootPassword()
+	existing := &corev1.Secret{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: secretRef.Namespace, Name: secretRef.Name}, existing); err == nil {
+		if pw := string(existing.Data["password"]); pw != "" {
+			password = pw
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("failed to read root secret: %w", err)
 	}
 
-	// store credentials in a secret.
-	err = kube.CreateCredentialSecret(ctx, r.Client, rctx.Account.Status.RootSecretRef.Namespace, rctx.Account.Status.RootSecretRef.Name, "root", password, rctx.Account, rctx.Account.Kind)
-	if err != nil {
+	if err := kube.CreateCredentialSecret(ctx, r.Client, secretRef.Namespace, secretRef.Name, "root", password, rctx.Account, rctx.Account.Kind); err != nil {
 		log.Error(err, "Failed to create secret")
 		return err
 	}
 
 	// Add protective finalizer to root secret to prevent premature deletion during namespace teardown.
-	if err := kube.AddSecretFinalizer(ctx, r.Client, rctx.Account.Status.RootSecretRef.Namespace, rctx.Account.Status.RootSecretRef.Name); err != nil {
+	if err := kube.AddSecretFinalizer(ctx, r.Client, secretRef.Namespace, secretRef.Name); err != nil {
 		log.Error(err, "Failed to add finalizer to root secret")
 		return err
+	}
+
+	// A tenant carrying this account's UID means an earlier create reached the grid but its ID
+	// never reached the status (a crash, a failed patch or a stale cache read). Adopt it rather
+	// than create a duplicate, but only when nothing about it is ambiguous.
+	owned, err := grid.FindOwnedTenants(ctx, string(rctx.Account.UID), rctx.GridClient)
+	if err != nil {
+		return fmt.Errorf("failed to look up tenants owned by this account: %w", err)
+	}
+
+	var tenantID, reason string
+	switch {
+	case len(owned) == 0:
+		log.V(1).Info("Tenant does not exist yet, creating it")
+		r.emitEvent(rctx, corev1.EventTypeNormal, EventTenantCreating,
+			fmt.Sprintf("Creating tenant '%s' in StorageGrid backend", name))
+
+		tenantID, err = grid.CreateTenant(ctx, name, r.buildTenantDescription(rctx), password, rctx.Account.Spec.StorageQuota.Value(), desiredAllowComplianceMode(rctx.Account.Spec.S3ObjectLock), desiredMaxRetentionDays(rctx.Account.Spec.S3ObjectLock, rctx.SG), rctx.GridClient)
+		if err != nil {
+			r.emitEvent(rctx, corev1.EventTypeWarning, EventTenantCreateFailed,
+				fmt.Sprintf("Failed to create tenant: %v", err))
+			log.Error(err, "Failed to create tenant")
+			return err
+		}
+		reason = "TenantCreated"
+		r.emitEvent(rctx, corev1.EventTypeNormal, EventTenantCreated,
+			fmt.Sprintf("Successfully created tenant with ID %s", tenantID))
+
+	case len(owned) == 1 && owned[0].Name != nil && *owned[0].Name == name:
+		// The password exists only in our secret, so a tenant accepting it is the one we created.
+		ok, err := grid.RootLoginWorks(ctx, rctx.Account.Spec.StorageGridRef.Name, rctx.Account.Status.GridEndpoint, owned[0].Id, password)
+		if err != nil {
+			return fmt.Errorf("failed to verify root login on tenant %s: %w", owned[0].Id, err)
+		}
+		if !ok {
+			msg := fmt.Sprintf("Tenant %s carries this account's UID but does not accept the root password in secret %s/%s, so it is not adopted. Retrying. "+
+				"If this persists, the tenant's root password was changed outside the operator or the secret was replaced.",
+				owned[0].Id, secretRef.Namespace, secretRef.Name)
+			r.emitEvent(rctx, corev1.EventTypeWarning, EventTenantAdoptionBlocked, msg)
+			return fmt.Errorf("%s", msg)
+		}
+		tenantID = owned[0].Id
+		reason = "TenantAdopted"
+		r.emitEvent(rctx, corev1.EventTypeNormal, EventTenantAdopted,
+			fmt.Sprintf("Adopted tenant %s left by an interrupted create instead of creating a duplicate", tenantID))
+
+	default:
+		found := make([]string, 0, len(owned))
+		for _, t := range owned {
+			found = append(found, fmt.Sprintf("%s (%s)", t.Id, ptr.Deref(t.Name, "")))
+		}
+		msg := fmt.Sprintf("Expected at most one tenant named %q carrying this account's UID, found: %s; neither creating nor adopting. Delete the extra tenants in StorageGrid", name, strings.Join(found, ", "))
+		r.emitEvent(rctx, corev1.EventTypeWarning, EventTenantAdoptionBlocked, msg)
+		return fmt.Errorf("%s", msg)
 	}
 
 	// Immediately persist the tenant ID and Created condition via a status PATCH.
@@ -1167,27 +1194,21 @@ func (r *S3TenantAccountReconciler) reconcileCreate(ctx context.Context, rctx *a
 	// cert-manager, Cluster API, and Crossplane to safely persist status after
 	// irreversible external side effects.
 	//
-	// Without this, there's a race: the deferred Status().Update() in Reconcile()
-	// can fail with a conflict (stale resourceVersion), the Created condition is
-	// never persisted, and the next reconcile creates a SECOND tenant — overwriting
-	// the root-credentials secret with the wrong password → permanent 401 errors.
+	// Should this still fail, the next reconcile finds the tenant by its UID and adopts it.
 	base := rctx.Account.DeepCopy()
 
 	// update status fields before marking as created.
 	rctx.Account.Status.ObservedTenantBackendName = rctx.Account.Status.DesiredTenantBackendName
 	rctx.Account.Status.TenantID = tenantID
 	rctx.Account.Status.TenantManagerURL = fmt.Sprintf("%s?accountId=%s", rctx.SG.Spec.ManagementEndpoint, tenantID)
-	r.setCondition(rctx.Account, s3v1alpha1.ConditionTypeCreated, metav1.ConditionTrue, "TenantCreated", fmt.Sprintf("Created Tenant with id %s in backend", tenantID))
+	r.setCondition(rctx.Account, s3v1alpha1.ConditionTypeCreated, metav1.ConditionTrue, reason, fmt.Sprintf("Tenant with id %s in backend", tenantID))
 
 	if patchErr := r.Status().Patch(ctx, rctx.Account, client.MergeFrom(base)); patchErr != nil {
 		log.Error(patchErr, "Failed to patch Created status after tenant creation")
 		return patchErr
 	}
 
-	r.emitEvent(rctx, corev1.EventTypeNormal, EventTenantCreated,
-		fmt.Sprintf("Successfully created tenant with ID %s", tenantID))
-
-	log.Info(fmt.Sprintf("Tenant created successfully, ID: %s", tenantID))
+	log.Info("Tenant ready in backend", "id", tenantID, "reason", reason)
 
 	// set requeue to true
 	rctx.DoRequeue = true
@@ -1812,17 +1833,18 @@ func (r *S3TenantAccountReconciler) finalize(ctx context.Context, rctx *accountR
 		// Continue with finalization even if finalizer removal fails
 	}
 
-	// Check if tenant still exists on the backend
-	stillExists := true
-	if err := r.fetchTenant(ctx, rctx); err != nil {
-		log.Error(err, "Failed to fetch tenant")
-		stillExists = false
-	}
-
-	// If tenant doesn't exist on backend, finalization complete
-	if !stillExists {
-		log.V(1).Info(fmt.Sprintf("Tenant %s does not exist on the backend, finalization done", rctx.Account.Name))
+	// Only an empty ID or a 404 proves there is nothing left on the backend. Any other fetch
+	// error (grid unreachable, 5xx) has to be retried, or the finalizer goes and the tenant leaks.
+	if rctx.Account.Status.TenantID == "" {
+		log.V(1).Info("Account never got a tenant ID, nothing to delete on the backend")
 		return nil
+	}
+	if err := r.fetchTenant(ctx, rctx); err != nil {
+		if grid.IsTenantNotFound(err) {
+			log.V(1).Info(fmt.Sprintf("Tenant %s does not exist on the backend, finalization done", rctx.Account.Name))
+			return nil
+		}
+		return fmt.Errorf("failed to check whether tenant %s still exists: %w", rctx.Account.Status.TenantID, err)
 	}
 
 	// Check deletion policy - determine whether to delete or retain
@@ -1833,7 +1855,7 @@ func (r *S3TenantAccountReconciler) finalize(ctx context.Context, rctx *accountR
 			fmt.Sprintf("Retaining tenant %s in StorageGrid - removing operator ownership metadata", rctx.Account.Status.TenantID))
 
 		// add timestamp to description to indicate when it was retained.
-		description := fmt.Sprintf("Tenant %s removed from Kubernetes on %s", rctx.Account.Name, time.Now().Format(time.RFC3339))
+		description := fmt.Sprintf("Tenant %s removed from Kubernetes cluster %s on %s", rctx.Account.Name, r.clusterName(rctx), time.Now().Format(time.RFC3339))
 
 		if err := grid.UpdateDescription(ctx, description, rctx.BackendTenant, rctx.GridClient); err != nil {
 			log.Error(err, "Failed to remove ownership metadata")
@@ -2052,6 +2074,9 @@ func (r *S3TenantAccountReconciler) reconcileOwnership(ctx context.Context, rctx
 
 		errMsg := fmt.Sprintf("Cannot import tenant %s: already managed by another CR '%s' (UID: %s)",
 			rctx.Account.Status.TenantID, currentOwnerName, currentOwnerUID)
+		if cluster := metadata["cluster"]; cluster != "" {
+			errMsg += fmt.Sprintf(" on cluster %s", cluster)
+		}
 
 		resolutionInstructions := fmt.Sprintf("\n\nConflict Resolution Options:\n"+
 			"1. Delete the other CR '%s' in namespace '%s' if it's stale\n"+
@@ -2088,7 +2113,7 @@ func (r *S3TenantAccountReconciler) reconcileOwnership(ctx context.Context, rctx
 func (r *S3TenantAccountReconciler) checkOwnership(ctx context.Context, rctx *accountReconcileContext) (bool, string, string, map[string]string) {
 	log := log.FromContext(ctx)
 
-	metadata, parseErr := parseMetadataFromDescription(*rctx.BackendTenant.Description)
+	metadata, parseErr := grid.ParseTenantMetadata(*rctx.BackendTenant.Description)
 	if parseErr != nil {
 		log.Error(parseErr, "Failed to parse metadata from tenant description")
 		r.emitEvent(rctx, corev1.EventTypeWarning, "MetadataParseWarning",
@@ -2108,41 +2133,6 @@ func (r *S3TenantAccountReconciler) checkOwnership(ctx context.Context, rctx *ac
 	// Check if this CR owns the tenant
 	ownsResource := currentOwnerUID == string(rctx.Account.UID)
 	return ownsResource, currentOwnerName, currentOwnerUID, metadata
-}
-
-// parseMetadataFromDescription extracts key-value metadata from tenant description.
-// Description format: "key:value \nkey:value \n..."
-// Returns error if description appears corrupted.
-func parseMetadataFromDescription(description string) (map[string]string, error) {
-	metadata := make(map[string]string)
-
-	if description == "" {
-		return metadata, nil
-	}
-
-	lines := strings.Split(description, "\n")
-	malformedLines := 0
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, ":", 2)
-		if len(parts) == 2 {
-			key := strings.TrimSpace(parts[0])
-			value := strings.TrimSpace(parts[1])
-			metadata[key] = value
-		} else {
-			malformedLines++
-		}
-	}
-
-	// If more than half the lines are malformed, description is likely corrupted
-	if malformedLines > len(lines)/2 && len(lines) > 0 {
-		return metadata, fmt.Errorf("tenant description appears corrupted (%d/%d lines malformed)", malformedLines, len(lines))
-	}
-
-	return metadata, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.

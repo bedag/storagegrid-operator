@@ -21,8 +21,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
+	"strings"
 
 	"github.com/bedag/storagegrid-sdk-go/models"
+	"github.com/bedag/storagegrid-sdk-go/services"
 	"golang.org/x/exp/rand"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -31,12 +34,11 @@ type Tenant = models.Tenant
 type TenantUsage = models.TenantUsage
 
 const (
-	ErrTenantNotFound = "API error: 404 Not Found (code: 404)"
-	adminUserName     = "admin"
-	adminGroupName    = "admin"
-	letterBytes       = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	specialBytes      = "!@#$%&*()_+-[]{}"
-	numBytes          = "0123456789"
+	adminUserName  = "admin"
+	adminGroupName = "admin"
+	letterBytes    = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	specialBytes   = "!@#$%&*()_+-[]{}"
+	numBytes       = "0123456789"
 )
 
 func generatePassword(length int, useLetters bool, useSpecial bool, useNum bool) string {
@@ -53,15 +55,20 @@ func generatePassword(length int, useLetters bool, useSpecial bool, useNum bool)
 	return string(b)
 }
 
-// CreateTenant creates a tenant in the backend. maxRetentionInDays is always sent explicitly:
-// StorageGrid applies a 100-year S3 Object Lock ceiling of its own whenever the field is absent
-// from the request body, so the caller must resolve a concrete value.
-func CreateTenant(ctx context.Context, name string, description string, quota int64, allowComplianceMode bool, maxRetentionInDays int, gridClient *GridClient) (string, string, error) {
+// GenerateRootPassword returns a new password for a tenant's root user.
+func GenerateRootPassword() string {
+	return generatePassword(12, true, true, true)
+}
+
+// CreateTenant creates a tenant in the backend and returns its ID. The caller passes the root
+// password, so it can store it before the tenant exists. maxRetentionInDays is always sent
+// explicitly: StorageGrid applies a 100-year S3 Object Lock ceiling of its own whenever the
+// field is absent from the request body, so the caller must resolve a concrete value.
+func CreateTenant(ctx context.Context, name string, description string, rootPassword string, quota int64, allowComplianceMode bool, maxRetentionInDays int, gridClient *GridClient) (string, error) {
 	log := log.FromContext(ctx).WithValues("func", "CreateTenant")
 	log.V(1).Info(fmt.Sprintf("Creating tenant: name=%s, description=%s, quota=%d, allowComplianceMode=%v, maxRetentionInDays=%d", name, description, quota, allowComplianceMode, maxRetentionInDays))
 
-	pw := generatePassword(12, true, true, true)
-
+	pw := rootPassword
 	allow := allowComplianceMode
 	maxDays := maxRetentionInDays
 	tenant := models.Tenant{
@@ -82,15 +89,115 @@ func CreateTenant(ctx context.Context, name string, description string, quota in
 	createdTenant, err := gridClient.Tenant().Create(ctx, &tenant)
 	if err != nil {
 		log.Error(err, "Failed to create tenant")
-		return "", "", err
+		return "", err
 	}
 
 	if createdTenant.Id == "" {
-		return "", "", fmt.Errorf("backend returned empty tenant ID after creation")
+		return "", fmt.Errorf("backend returned empty tenant ID after creation")
 	}
 
 	log.V(1).Info(fmt.Sprintf("Tenant created: id=%s", createdTenant.Id))
-	return createdTenant.Id, pw, nil
+	return createdTenant.Id, nil
+}
+
+// IsTenantNotFound reports whether err is the grid's 404 for a tenant ID. Matching the status
+// code exactly matters: callers treat this as "deleted", and a looser match on any "404" in the
+// message would also hit tenant IDs, which are long digit strings.
+func IsTenantNotFound(err error) bool {
+	return hasStatus(err, http.StatusNotFound)
+}
+
+// FormatTenantMetadata renders metadata as the "key:value" lines stored in a tenant's
+// description. NetApp has no tags on tenants, so the description carries the ownership.
+func FormatTenantMetadata(metadata map[string]string) string {
+	description := ""
+	for key, value := range metadata {
+		if description == "" {
+			description = fmt.Sprintf("%s:%s ", key, value)
+			continue
+		}
+		description = fmt.Sprintf("%s\n%s:%s ", description, key, value)
+	}
+	return description
+}
+
+// ParseTenantMetadata extracts the metadata FormatTenantMetadata wrote into a description.
+// Returns an error if the description appears corrupted.
+func ParseTenantMetadata(description string) (map[string]string, error) {
+	metadata := make(map[string]string)
+
+	if description == "" {
+		return metadata, nil
+	}
+
+	lines := strings.Split(description, "\n")
+	malformedLines := 0
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) == 2 {
+			key := strings.TrimSpace(parts[0])
+			value := strings.TrimSpace(parts[1])
+			metadata[key] = value
+		} else {
+			malformedLines++
+		}
+	}
+
+	// If more than half the lines are malformed, description is likely corrupted
+	if malformedLines > len(lines)/2 && len(lines) > 0 {
+		return metadata, fmt.Errorf("tenant description appears corrupted (%d/%d lines malformed)", malformedLines, len(lines))
+	}
+
+	return metadata, nil
+}
+
+// tenantSource is the part of the grid client FindOwnedTenants needs, so tests can pass a mock.
+type tenantSource interface {
+	Tenant() services.TenantServiceInterface
+}
+
+// FindOwnedTenants returns every tenant whose description names ownerUID as its cr_uid.
+func FindOwnedTenants(ctx context.Context, ownerUID string, gc tenantSource) ([]Tenant, error) {
+	tenants, err := gc.Tenant().List(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var owned []Tenant
+	for _, t := range *tenants {
+		if t.Description == nil {
+			continue
+		}
+		// A corrupted description still yields the lines it could parse, so ignore the error.
+		metadata, _ := ParseTenantMetadata(*t.Description)
+		if metadata["cr_uid"] == ownerUID {
+			owned = append(owned, t)
+		}
+	}
+	return owned, nil
+}
+
+// RootLoginWorks reports whether a tenant accepts password for its root user. The operator
+// generates that password and keeps it only in its own secret, so a tenant that accepts it is
+// one this operator created with that secret. A rejected login is (false, nil); any other
+// failure is returned so the caller retries instead of deciding.
+func RootLoginWorks(ctx context.Context, storageGrid, endpoint, tenantID, password string) (bool, error) {
+	tenantClient, err := InitTenantClient(storageGrid, "root", password, endpoint, tenantID)
+	if err != nil {
+		return false, err
+	}
+	// The SDK logs in lazily, so any call does; listing users is cheap.
+	if _, err := tenantClient.Users().List(ctx); err != nil {
+		if IsUnauthorized(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func FetchTenant(ctx context.Context, tenantID string, gridClient *GridClient) (*Tenant, error) {

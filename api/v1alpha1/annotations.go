@@ -44,9 +44,6 @@ var (
 	// force ownership even if ownership tags do not match.
 	AnnotationForceBucketOwnership = fmt.Sprintf("%s.%s/force-bucket-ownership", AnnotationPrefixBucket, Domain)
 
-	// force a recreation of the tenant.
-	AnnotationRecreateTenant = fmt.Sprintf("%s.%s/recreate-tenant", AnnotationPrefixTenant, Domain)
-
 	// allow the changing of the S3TenantClassName in a tenant since this can change the api endpoints.
 	AnnotationAllowTenantClassNameChange = fmt.Sprintf("%s.%s/allow-tenant-class-name-change", AnnotationPrefixTenant, Domain)
 

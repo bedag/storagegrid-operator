@@ -38,6 +38,11 @@ var TenantPhases = []Phase{
 	PhasePending, PhaseReady, PhaseFailed, PhaseDeleting, PhaseInProgress, PhaseRetainThenDelete, PhaseBound,
 }
 
+// TenantMetadataValue is one value written into the tenant description, so it must fit on one line.
+// +kubebuilder:validation:MaxLength=256
+// +kubebuilder:validation:Pattern=`^[^\r\n]*$`
+type TenantMetadataValue string
+
 // CommonTenantSpec defines the common fields for S3Tenant and S3TenantAccount.
 type CommonTenantSpec struct {
 	// Name to identify the S3 Tenant in the backned.
@@ -46,13 +51,18 @@ type CommonTenantSpec struct {
 	Name string `json:"name,omitempty"`
 
 	// User facing description of the S3 Tenant in Kubernetes.
-	// This will be reflected in the backend.
+	// This will be reflected in the backend. It must fit on one line, as the backend description is one key:value pair per line.
 	// +optional
+	// +kubebuilder:validation:Pattern=`^[^\r\n]*$`
 	Description *string `json:"description,omitempty"`
 
 	// As there is no metadata field in the backend, you can use this to add <field>:<value> pairs to the description.
+	// Keys the operator writes itself are reserved. Keys use letters, digits, '_', '.' and '-'; values fit on one line.
 	// +optional
-	AdditionalTenantMetadata map[string]string `json:"additionalTenantMetadata,omitempty"`
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !(k in ['managed_by', 'cr_uid', 'cluster', 'cr_name', 'kubernetes_namespace', 'last_reconciled', 'user_description']))",message="additionalTenantMetadata must not use a key the operator writes"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[A-Za-z0-9_.-]+$'))",message="additionalTenantMetadata keys may only contain letters, digits, '_', '.' and '-'"
+	// +kubebuilder:validation:MaxProperties=32
+	AdditionalTenantMetadata map[string]TenantMetadataValue `json:"additionalTenantMetadata,omitempty"`
 
 	// define tenantclassname for s3 endpoint accessibility.
 	// if not specified the default tenant class will be used.

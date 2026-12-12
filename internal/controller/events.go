@@ -25,12 +25,16 @@ const (
 	EventTenantCreateFailed = "TenantCreateFailed"
 	EventTenantImported     = "TenantImported"
 	EventTenantImportFailed = "TenantImportFailed"
-	EventTenantUpdating     = "TenantUpdating"
-	EventTenantUpdated      = "TenantUpdated"
-	EventTenantUpdateFailed = "TenantUpdateFailed"
-	EventTenantDeleting     = "TenantDeleting"
-	EventTenantDeleted      = "TenantDeleted"
-	EventTenantDeleteFailed = "TenantDeleteFailed"
+	// EventTenantAdopted: an interrupted create left a tenant behind and the account took it over.
+	EventTenantAdopted = "TenantAdopted"
+	// EventTenantAdoptionBlocked: tenants carrying the account's UID exist but none is safe to adopt.
+	EventTenantAdoptionBlocked = "TenantAdoptionBlocked"
+	EventTenantUpdating        = "TenantUpdating"
+	EventTenantUpdated         = "TenantUpdated"
+	EventTenantUpdateFailed    = "TenantUpdateFailed"
+	EventTenantDeleting        = "TenantDeleting"
+	EventTenantDeleted         = "TenantDeleted"
+	EventTenantDeleteFailed    = "TenantDeleteFailed"
 
 	// Ownership Management Events.
 	EventOwnershipConflict = "OwnershipConflict"

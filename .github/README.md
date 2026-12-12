@@ -212,7 +212,14 @@ spec:
   # set spec.s3ObjectLock.maxRetentionInDays themselves. Defaults to 365.
   # Must be between 1 and 36500 (100 years). See "S3 Object Lock retention" below.
   defaultMaxRetentionInDays: 365
+
+  # Names this Kubernetes cluster when several clusters share one grid. Written into the
+  # description of every tenant as `cluster`; defaults to the kube-system namespace UID.
+  # Required for tenantPrefix: Cluster, which prefixes tenant names with it (my-cluster-<name>).
+  clusterName: my-cluster
 ```
+
+If several clusters set the same `clusterName`, their tenants show the same cluster and, with `tenantPrefix: Cluster`, can end up with the same name. StorageGrid allows that and the operator still tells the tenants apart by their account UID, but you can no longer see in StorageGrid which cluster a tenant belongs to.
 
 #### S3 Object Lock retention
 
@@ -298,9 +305,6 @@ metadata:
     # Force recreation of S3 access keys on next reconciliation
     tenant.s3.bedag.ch/recreate-s3-access-keys: "true" 
 
-    # Force deletion and recreation of the tenant on next reconciliation
-    tenant.s3.bedag.ch/recreate-tenant: "true" 
-
     # As the change of the tenant class can lead to unexpected lose of access, this annotation must be set to allow the change of the tenant class.
     tenant.s3.bedag.ch/allow-tenant-class-name-change: "true" 
 
@@ -327,6 +331,10 @@ The `S3TenantAccount` manages the actual tenant account in StorageGrid and handl
 
 On the `S3TenantAccount` you can additionally set the `admin.s3.bedag.ch/reset-admin-password` annotation to force a reset of the admin password on the next reconciliation.
 
+To start over with a fresh StorageGrid tenant, delete the `S3Tenant` with the `Delete` policy and create it again.
+
+An interrupted tenant creation does not lead to a second tenant. The root password is stored before the tenant is created, and the tenant description carries the account's UID from the start. If a create is interrupted before the tenant ID reaches the status, the next reconciliation finds that tenant by its UID, checks that it accepts the stored root password, and adopts it (event `TenantAdopted`). If the match is ambiguous, for example several tenants carry the UID or the name differs, the operator neither creates nor adopts and reports `TenantAdoptionBlocked` until you remove the extra tenants in StorageGrid.
+
 #### Tenant Deletion Policies
 
 The `S3TenantAccount` supports deletion policies (configured via `status.tenantDeletionPolicy`) that control what happens to the StorageGrid tenant when the S3Tenant is deleted:
@@ -351,9 +359,8 @@ This enables workflows like:
 
 **When using `Retain` policy for imported accounts:**
 1. Removes all operator-managed secrets (root, admin, S3 keys)
-2. Clears ownership metadata (`managed_by`, `cr_uid`, `cr_name`, `kubernetes_namespace`) from the tenant description
-3. Preserves user-provided description and custom metadata fields
-4. Leaves the tenant intact in StorageGrid, making it available for re-import
+2. Replaces the tenant description, including the ownership metadata (`managed_by`, `cr_uid`, `cluster`, `cr_name`, `kubernetes_namespace`), with a note naming the account and the cluster it was removed from
+3. Leaves the tenant intact in StorageGrid, making it available for re-import
 
 > [!TIP]
 > Use `Retain` policy when you want to delete the S3Tenant but keep the S3TenantAccount available for re-claiming, or when you want to preserve an imported tenant for re-import.
@@ -549,7 +556,7 @@ Available (PhaseReady)  [ConditionTypeRetained = True for observability]
 
 **Ownership Tracking:**
 - Ownership is tracked via metadata in the tenant's description field in StorageGrid
-- Metadata includes: `managed_by`, `cr_uid`, `cr_name`, `kubernetes_namespace`, `last_reconciled`
+- Metadata includes: `managed_by`, `cr_uid`, `cluster`, `cr_name`, `kubernetes_namespace`, `last_reconciled`
 - This metadata is preserved even if the operator is uninstalled
 
 **Import States:**
@@ -1353,7 +1360,16 @@ The operator automatically enriches tenant descriptions with metadata:
 
 - `kubernetes_namespace`: The namespace of the S3Tenant
 - `user_description`: Custom description field
+- `cluster`: The `StorageGrid`'s `clusterName`, or the kube-system namespace UID
 - Custom fields from `additionalTenantMetadata`
+
+The description holds one `key:value` pair per line, and the ownership lines decide which account a tenant belongs to. The API server therefore rejects input that could add or override such a line:
+
+- `description` and `additionalTenantMetadata` values must not contain line breaks. Values are at most 256 characters.
+- `additionalTenantMetadata` keys may only use letters, digits, `_`, `.` and `-`, with at most 32 keys.
+- The keys the operator writes itself (`managed_by`, `cr_uid`, `cluster`, `cr_name`, `kubernetes_namespace`, `last_reconciled`, `user_description`) are reserved.
+
+Existing resources that break these rules keep working until the field is changed.
 
 ### Webhooks
 

@@ -38,6 +38,11 @@ spec:
               status:
                 phase: Bound
 
+    # Delete policy, so cleanup removes the backend tenant and fails the run if it cannot.
+    - name: verify-account
+      use:
+        template: ../../s3tenant/_step-templates/verify-account-set-delete-policy.yaml
+
     # ── Step 2: Service account allowed to read the metrics endpoints ───
     - name: metrics-reader
       try:

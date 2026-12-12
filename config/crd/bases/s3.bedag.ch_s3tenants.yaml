@@ -76,10 +76,24 @@ spec:
             properties:
               additionalTenantMetadata:
                 additionalProperties:
+                  description: TenantMetadataValue is one value written into the tenant
+                    description, so it must fit on one line.
+                  maxLength: 256
+                  pattern: ^[^\r\n]*$
                   type: string
-                description: As there is no metadata field in the backend, you can
-                  use this to add <field>:<value> pairs to the description.
+                description: |-
+                  As there is no metadata field in the backend, you can use this to add <field>:<value> pairs to the description.
+                  Keys the operator writes itself are reserved. Keys use letters, digits, '_', '.' and '-'; values fit on one line.
+                maxProperties: 32
                 type: object
+                x-kubernetes-validations:
+                - message: additionalTenantMetadata must not use a key the operator
+                    writes
+                  rule: self.all(k, !(k in ['managed_by', 'cr_uid', 'cluster', 'cr_name',
+                    'kubernetes_namespace', 'last_reconciled', 'user_description']))
+                - message: additionalTenantMetadata keys may only contain letters,
+                    digits, '_', '.' and '-'
+                  rule: self.all(k, k.matches('^[A-Za-z0-9_.-]+$'))
               adminSecretRef:
                 default: {}
                 description: |-
@@ -156,7 +170,8 @@ spec:
               description:
                 description: |-
                   User facing description of the S3 Tenant in Kubernetes.
-                  This will be reflected in the backend.
+                  This will be reflected in the backend. It must fit on one line, as the backend description is one key:value pair per line.
+                pattern: ^[^\r\n]*$
                 type: string
               name:
                 description: |-

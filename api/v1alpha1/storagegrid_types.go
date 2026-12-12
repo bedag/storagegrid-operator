@@ -58,12 +58,14 @@ const (
 const (
 	TenantPrefixDisabled  TenantPrefix = "Disabled"
 	TenantPrefixNamespace TenantPrefix = "Namespace"
+	TenantPrefixCluster   TenantPrefix = "Cluster"
 )
 
 // EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!.
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
 // StorageGridSpec defines the desired state of StorageGrid.
+// +kubebuilder:validation:XValidation:rule="!has(self.tenantPrefix) || self.tenantPrefix != 'Cluster' || has(self.clusterName)",message="clusterName is required when tenantPrefix is Cluster"
 type StorageGridSpec struct {
 	// The secret containing the credentials for the StorageGrid.
 	SecretRef corev1.ObjectReference `json:"secretRef"`
@@ -89,10 +91,19 @@ type StorageGridSpec struct {
 	// Possible values:
 	// - "Disabled": (default) No prefixing.
 	// - "Namespace": Namespace is added as a prefix (e.g., "namespace-tenant").
+	// - "Cluster": clusterName is added as a prefix (e.g., "my-cluster-tenant"). Requires clusterName.
 	// Names longer than 64 characters are cut to 55 and suffixed with a hash of the full name.
-	// +kubebuilder:validation:Enum=Disabled;Namespace
+	// +kubebuilder:validation:Enum=Disabled;Namespace;Cluster
 	// +kubebuilder:default="Disabled"
 	TenantPrefix TenantPrefix `json:"tenantPrefix,omitempty"`
+
+	// ClusterName names this Kubernetes cluster on a grid that several clusters share.
+	// It is written into the description of every tenant, and prefixes tenant names when tenantPrefix is Cluster.
+	// If unset, the description carries the UID of the kube-system namespace instead.
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	ClusterName string `json:"clusterName,omitempty"`
 
 	// DefaultDeletionPolicy specifies how associated resources (e.g., Tenants) should be handled.
 	// when the Tenant resource is deleted.

@@ -167,7 +167,7 @@ func (in *CommonTenantSpec) DeepCopyInto(out *CommonTenantSpec) {
 	}
 	if in.AdditionalTenantMetadata != nil {
 		in, out := &in.AdditionalTenantMetadata, &out.AdditionalTenantMetadata
-		*out = make(map[string]string, len(*in))
+		*out = make(map[string]TenantMetadataValue, len(*in))
 		for key, val := range *in {
 			(*out)[key] = val
 		}

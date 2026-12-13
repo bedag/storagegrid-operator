@@ -81,42 +81,39 @@ type PreferredEndpointsSpec struct {
 
 // S3TenantClassStatus defines the observed state of S3TenantClass.
 type S3TenantClassStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster.
-	// Important: Run "make" to regenerate code after modifying this file.
-
-	// The displayname of the S3TenantClass.
+	// DisplayName is the gateway endpoint's display name in StorageGrid.
 	// +optional
 	DisplayName string `json:"displayName,omitempty"`
 
-	// Port for the S3TenantClass.
+	// Port is the port the gateway endpoint listens on.
 	// +optional
 	Port int32 `json:"port,omitempty"`
 
-	// Secure defines whether TLS is enabled on the endpoint or not.
+	// Secure reports whether the gateway endpoint uses TLS.
 	// +optional
 	Secure bool `json:"secure,omitempty"`
 
-	// Define whether ipv4 access is enabled.
+	// IPv4AccessEnabled reports whether the gateway endpoint accepts IPv4 clients.
 	// +kubebuilder:default=true
 	// +optional
 	IPv4AccessEnabled bool `json:"ipv4AccessEnabled,omitempty"`
 
-	// Define whether ipv6 access is enabled.
+	// IPv6AccessEnabled reports whether the gateway endpoint accepts IPv6 clients.
 	// +kubebuilder:default=false
 	// +optional
 	IPv6AccessEnabled bool `json:"ipv6AccessEnabled,omitempty"`
 
-	// drop requests on untrusted client networks.
+	// UntrustedNetworksDropped reports whether the gateway endpoint drops requests from
+	// untrusted client networks.
 	// +kubebuilder:default=false
 	// +optional
 	UntrustedNetworksDropped bool `json:"untrustedNetworksDropped,omitempty"`
 
-	// track a list of tenants that use this class.
-	// needed to update the tenantclass when a tenant is created or deleted.
+	// Tenants lists the StorageGrid account IDs of the tenants that use this class.
+	// +optional
 	S3TenantIDs []string `json:"tenants,omitempty"`
 
-	// S3 endpoint configuration for tenant access.
-	// Contains the list of addresses and default address configuration.
+	// S3EndpointConfig describes the S3 endpoint the tenants of this class connect to.
 	// +optional
 	S3EndpointConfig *S3EndpointConfig `json:"s3EndpointConfig,omitempty"`
 
@@ -129,9 +126,12 @@ type S3TenantClassStatus struct {
 	// +patchStrategy=merge
 	// +listType=map
 	// +listMapKey=type
+	// +kubebuilder:validation:MaxItems=32
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
 
-	// Track the last time the S3TenantClass was updated.
+	// LastUpdated is when the gateway endpoint details were last read from StorageGrid.
+	// They are read again once spec.refreshInterval has passed.
+	// +optional
 	LastUpdated metav1.Time `json:"lastUpdated,omitempty"`
 }
 

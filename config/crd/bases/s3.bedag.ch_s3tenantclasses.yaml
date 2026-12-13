@@ -198,23 +198,29 @@ spec:
                   - status
                   - type
                   type: object
+                maxItems: 32
                 type: array
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
               displayName:
-                description: The displayname of the S3TenantClass.
+                description: DisplayName is the gateway endpoint's display name in
+                  StorageGrid.
                 type: string
               ipv4AccessEnabled:
                 default: true
-                description: Define whether ipv4 access is enabled.
+                description: IPv4AccessEnabled reports whether the gateway endpoint
+                  accepts IPv4 clients.
                 type: boolean
               ipv6AccessEnabled:
                 default: false
-                description: Define whether ipv6 access is enabled.
+                description: IPv6AccessEnabled reports whether the gateway endpoint
+                  accepts IPv6 clients.
                 type: boolean
               lastUpdated:
-                description: Track the last time the S3TenantClass was updated.
+                description: |-
+                  LastUpdated is when the gateway endpoint details were last read from StorageGrid.
+                  They are read again once spec.refreshInterval has passed.
                 format: date-time
                 type: string
               observedGeneration:
@@ -223,19 +229,18 @@ spec:
                 format: int64
                 type: integer
               port:
-                description: Port for the S3TenantClass.
+                description: Port is the port the gateway endpoint listens on.
                 format: int32
                 type: integer
               s3EndpointConfig:
-                description: |-
-                  S3 endpoint configuration for tenant access.
-                  Contains the list of addresses and default address configuration.
+                description: S3EndpointConfig describes the S3 endpoint the tenants
+                  of this class connect to.
                 properties:
                   addresses:
                     description: |-
                       Addresses is the deduplicated list of DNS names and IP addresses for this S3 endpoint.
                       All addresses point to the same gateway/loadbalancer configuration.
-                      Addresses always atleast contains the DefaultAddress.
+                      Addresses always contains at least the DefaultAddress.
                     items:
                       type: string
                     type: array
@@ -263,8 +268,8 @@ spec:
                     type: string
                   s3TenantClassName:
                     default: ""
-                    description: TenantClassName which this S3EndpointConfig belongs
-                      to.
+                    description: S3TenantClassName is the S3TenantClass this endpoint
+                      belongs to.
                     type: string
                   url:
                     description: |-
@@ -275,19 +280,19 @@ spec:
                     type: string
                 type: object
               secure:
-                description: Secure defines whether TLS is enabled on the endpoint
-                  or not.
+                description: Secure reports whether the gateway endpoint uses TLS.
                 type: boolean
               tenants:
-                description: |-
-                  track a list of tenants that use this class.
-                  needed to update the tenantclass when a tenant is created or deleted.
+                description: Tenants lists the StorageGrid account IDs of the tenants
+                  that use this class.
                 items:
                   type: string
                 type: array
               untrustedNetworksDropped:
                 default: false
-                description: drop requests on untrusted client networks.
+                description: |-
+                  UntrustedNetworksDropped reports whether the gateway endpoint drops requests from
+                  untrusted client networks.
                 type: boolean
             type: object
         type: object

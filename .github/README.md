@@ -148,8 +148,10 @@ For detailed information on event architecture and implementation, see [Event Ar
 Every resource reports its state the same way, following the Kubernetes API conventions and
 the patterns of Cluster API, Crossplane and Flux:
 
-- **`Ready`** summarizes whether the resource is usable. When it is `False`, its reason is the
-  reason of the first thing that blocks it, and its message lists every blocker, for example
+- **`Ready`** summarizes whether the resource is usable: `True`, `False` when something is
+  known to block it, or `Unknown` while the operator cannot tell yet (for example right after
+  a spec change). When it is not `True`, its reason is the reason of the first thing that
+  blocks it, and its message lists every blocker, for example
   `StorageGridReady: StorageGrid sg1 is not ready; Synced: ...`.
 - **`Synced`** reports whether the last reconciliation applied the spec without error.
   Expected waits (a deletion waiting for buckets, a pending claim) keep it `True`.
@@ -157,7 +159,10 @@ the patterns of Cluster API, Crossplane and Flux:
 - **`StorageGridReady`**, **`TenantReady`** and **`Bound`** report the resource's dependencies;
   feature conditions (`LifecycleSynced`, `PolicySynced`, `ObjectLockSynced`,
   `ConsistencySynced`, `QuotaSufficient`, ...) report individual settings.
-- `status.observedGeneration` tells you whether the operator has seen your latest change.
+- `status.observedGeneration` tells you whether the operator has seen your latest change;
+  each condition also carries the generation it was evaluated for.
+- On an `S3Tenant`, **`ConfigurationSynced`** tells you whether the backing account has
+  applied your latest spec.
 
 `kubectl get` shows `READY` and `REASON` for every kind; `-o wide` adds the details. Wait for a
 resource with:

@@ -215,14 +215,14 @@ type QuotaStatus struct {
 // S3EndpointConfig contains S3 endpoint configuration for accessing the tenant's buckets and objects.
 // This represents a single gateway/loadbalancer configuration with multiple DNS names or IP addresses.
 type S3EndpointConfig struct {
-	// TenantClassName which this S3EndpointConfig belongs to.
+	// S3TenantClassName is the S3TenantClass this endpoint belongs to.
 	// +optional
 	// +kubebuilder:default=""
 	S3TenantClassName string `json:"s3TenantClassName,omitempty"`
 
 	// Addresses is the deduplicated list of DNS names and IP addresses for this S3 endpoint.
 	// All addresses point to the same gateway/loadbalancer configuration.
-	// Addresses always atleast contains the DefaultAddress.
+	// Addresses always contains at least the DefaultAddress.
 	// +optional
 	Addresses []string `json:"addresses,omitempty"`
 
@@ -256,10 +256,14 @@ type S3EndpointConfig struct {
 	PathStyleAccess *bool `json:"pathStyleAccess,omitempty"`
 }
 
+// TenantUsage counts what a tenant stores.
 type TenantUsage struct {
-	// total objects stored by the S3 Tenant.
+	// ObjectCount is the number of objects stored in the tenant.
+	// +optional
 	ObjectCount int64 `json:"objectCount,omitempty"`
 
-	// total buckets created by the S3 Tenant.
+	// BucketCount is the number of buckets in the tenant, including buckets created outside
+	// the operator.
+	// +optional
 	BucketCount int `json:"bucketCount,omitempty"`
 }

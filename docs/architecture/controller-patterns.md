@@ -207,8 +207,9 @@ Every controller uses the same vocabulary, defined in
 [api/v1alpha1/condition_types.go](../../api/v1alpha1/condition_types.go) and documented in
 [Status and Conditions](./status-conditions.md):
 
-- `Ready`: summary, derived after `doReconcile` with `kube.SummarizeNotReady`; when False it
-  carries the reason and message of the conditions that block it
+- `Ready`: summary, derived after `doReconcile` with `kube.Summarize`; when not True it
+  carries the reason and message of the conditions that block it, and it is `Unknown`
+  rather than `False` while the controller cannot tell yet
 - `Synced`: whether the last reconciliation applied the desired state without error (waits stay True)
 - `<Dependency>Ready` (`StorageGridReady`, `TenantReady`) or `Bound`: whether what the resource depends on is usable
 - `<Feature>Synced` (`LifecycleSynced`, `PolicySynced`, ...): per-feature drift state
@@ -218,6 +219,27 @@ Every controller uses the same vocabulary, defined in
 At the start of `Reconcile`, right after `statusBase` is copied, each controller removes
 `s3v1alpha1.LegacyConditionTypes`; after deriving readiness it sets
 `status.observedGeneration`.
+
+### Writing Status
+
+Status is written once, at the end of `Reconcile`, with `kube.PatchStatus(ctx, r.Client, obj, statusBase)`:
+
+- it sends a JSON merge patch of the status computed against `statusBase`, so it never
+  conflicts with other writers of the object;
+- it sends nothing when the status did not change;
+- it keeps the `lastTransitionTime` of every condition whose status is the same as in
+  `statusBase`, so a condition that flips and flips back within one reconcile is not
+  reported as a new transition;
+- it treats NotFound as success, as the object is gone once its last finalizer is removed.
+
+Conditions are only set through each controller's `setCondition`, which calls
+`kube.SetCondition`: it stamps `observedGeneration` and cuts messages to
+`kube.MaxConditionMessageLength`, so a long backend error cannot make the API server reject
+the whole status update.
+
+The one other status write is the checkpoint in the S3TenantAccount create path, which
+persists the backend tenant ID right after the irreversible `CreateTenant` call so that a
+crash cannot lead to a duplicate tenant.
 
 ## Error Handling Strategy
 

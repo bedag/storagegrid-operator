@@ -126,7 +126,9 @@ func (r *S3TenantClassReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		tenantClass.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	if updateErr := r.Status().Patch(ctx, rctx.S3TenantClass, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.S3TenantClass, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -224,16 +226,16 @@ var tenantClassReadinessChecks = []kube.ReadinessCheck{
 func (r *S3TenantClassReconciler) deriveReadiness(ctx context.Context, tenantClass *s3v1alpha1.S3TenantClass) {
 	log := log.FromContext(ctx)
 
-	reason, message := kube.SummarizeNotReady(tenantClass.Status.Conditions, tenantClass.GetGeneration(), tenantClassReadinessChecks...)
-	if reason == "" {
+	summary := kube.Summarize(tenantClass.Status.Conditions, tenantClass.GetGeneration(), tenantClassReadinessChecks...)
+	if summary.Status == metav1.ConditionTrue {
 		log.V(1).Info("S3TenantClass is ready")
 		r.setCondition(tenantClass, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "Gateway endpoint is available to tenants")
 
 		return
 	}
 
-	log.V(1).Info("S3TenantClass is not ready", "reason", reason, "message", message)
-	r.setCondition(tenantClass, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, reason, message)
+	log.V(1).Info("S3TenantClass is not ready", "status", summary.Status, "reason", summary.Reason, "message", summary.Message)
+	r.setCondition(tenantClass, s3v1alpha1.ConditionTypeReady, summary.Status, summary.Reason, summary.Message)
 }
 
 func (r *S3TenantClassReconciler) reconcileFinalizerAndDlelete(ctx context.Context, rctx *s3TenantClassReconcileContext) error {
@@ -601,15 +603,7 @@ func (r *S3TenantClassReconciler) finalize(ctx context.Context, tenantClass *s3v
 }
 
 func (r *S3TenantClassReconciler) setCondition(tenantClass *s3v1alpha1.S3TenantClass, condType string, status metav1.ConditionStatus, reason string, message string) {
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: tenantClass.GetGeneration(),
-	}
-
-	meta.SetStatusCondition(&tenantClass.Status.Conditions, condition)
+	kube.SetCondition(&tenantClass.Status.Conditions, tenantClass.GetGeneration(), condType, status, reason, message)
 }
 
 // emitEvent emits a Kubernetes event immediately.

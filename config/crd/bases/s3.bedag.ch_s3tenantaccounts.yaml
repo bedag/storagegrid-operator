@@ -579,6 +579,7 @@ spec:
                   - status
                   - type
                   type: object
+                maxItems: 32
                 type: array
                 x-kubernetes-list-map-keys:
                 - type
@@ -768,7 +769,7 @@ spec:
                     description: |-
                       Addresses is the deduplicated list of DNS names and IP addresses for this S3 endpoint.
                       All addresses point to the same gateway/loadbalancer configuration.
-                      Addresses always atleast contains the DefaultAddress.
+                      Addresses always contains at least the DefaultAddress.
                     items:
                       type: string
                     type: array
@@ -796,8 +797,8 @@ spec:
                     type: string
                   s3TenantClassName:
                     default: ""
-                    description: TenantClassName which this S3EndpointConfig belongs
-                      to.
+                    description: S3TenantClassName is the S3TenantClass this endpoint
+                      belongs to.
                     type: string
                   url:
                     description: |-
@@ -894,10 +895,13 @@ spec:
                 description: Usage counts the objects and buckets stored in the tenant.
                 properties:
                   bucketCount:
-                    description: total buckets created by the S3 Tenant.
+                    description: |-
+                      BucketCount is the number of buckets in the tenant, including buckets created outside
+                      the operator.
                     type: integer
                   objectCount:
-                    description: total objects stored by the S3 Tenant.
+                    description: ObjectCount is the number of objects stored in the
+                      tenant.
                     format: int64
                     type: integer
                 type: object

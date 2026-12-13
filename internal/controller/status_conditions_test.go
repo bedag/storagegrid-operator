@@ -88,7 +88,7 @@ var _ = Describe("S3Tenant status", func() {
 		Expect(ready.Message).To(Equal("Bound: S3TenantAccount a is not bound yet (phase Failed)"))
 	})
 
-	It("is not Ready while a condition was reported for an older generation", func() {
+	It("reports Unknown, not False, while a condition was reported for an older generation", func() {
 		tenant := liveTenant(
 			condition(s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "", 1),
 			condition(s3v1alpha1.ConditionTypeBound, metav1.ConditionTrue, "AccountBound", "", 2),
@@ -96,8 +96,48 @@ var _ = Describe("S3Tenant status", func() {
 		newTenantReconciler(tenant).deriveReadiness(ctx, tenant)
 
 		ready := meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeReady)
-		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Status).To(Equal(metav1.ConditionUnknown))
 		Expect(ready.Reason).To(Equal("Reconciling"))
+	})
+
+	Context("ConfigurationSynced", func() {
+		boundAccount := func(generation, observed int64) *s3v1alpha1.S3TenantAccount {
+			return &s3v1alpha1.S3TenantAccount{
+				ObjectMeta: metav1.ObjectMeta{Name: "acct", Generation: generation},
+				Status:     s3v1alpha1.S3TenantAccountStatus{Phase: s3v1alpha1.PhaseBound, ObservedGeneration: observed},
+			}
+		}
+		configurationSynced := func(account *s3v1alpha1.S3TenantAccount, specHandedOver bool) *metav1.Condition {
+			tenant := liveTenant()
+			newTenantReconciler(tenant).reportConfigurationSynced(&tenantReconcileContext{S3Tenant: tenant, Account: account}, specHandedOver)
+			return meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeConfigurationSynced)
+		}
+
+		It("is True once the bound account has reconciled its current generation", func() {
+			c := configurationSynced(boundAccount(3, 3), true)
+			Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			Expect(c.Reason).To(Equal("ConfigurationApplied"))
+		})
+
+		It("is False while the account has not reconciled the updated spec yet", func() {
+			c := configurationSynced(boundAccount(4, 3), true)
+			Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			Expect(c.Reason).To(Equal("ConfigurationPending"))
+		})
+
+		It("is False while the spec has not been handed to the account", func() {
+			c := configurationSynced(boundAccount(3, 3), false)
+			Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			Expect(c.Message).To(ContainSubstring("pick up"))
+		})
+
+		It("is Unknown while the account is not bound", func() {
+			account := boundAccount(3, 3)
+			account.Status.Phase = s3v1alpha1.PhaseFailed
+			c := configurationSynced(account, true)
+			Expect(c.Status).To(Equal(metav1.ConditionUnknown))
+			Expect(c.Reason).To(Equal("AccountNotReady"))
+		})
 	})
 
 	It("mirrors only the user-facing account status and reports the binding", func() {

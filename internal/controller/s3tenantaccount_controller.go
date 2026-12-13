@@ -163,8 +163,9 @@ func (r *S3TenantAccountReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		account.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	// update the status of the account if it was updated during reconciliation.
-	if updateErr := r.Status().Patch(ctx, rctx.Account, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.Account, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -358,16 +359,7 @@ func (r *S3TenantAccountReconciler) doReconcile(ctx context.Context, rctx *accou
 }
 
 func (r *S3TenantAccountReconciler) setCondition(account *s3v1alpha1.S3TenantAccount, condType string, status metav1.ConditionStatus, reason string, message string) {
-	// add or update with given condition.
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: account.GetGeneration(),
-	}
-
-	meta.SetStatusCondition(&account.Status.Conditions, condition)
+	kube.SetCondition(&account.Status.Conditions, account.GetGeneration(), condType, status, reason, message)
 }
 
 func (r *S3TenantAccountReconciler) reconcileDeletionPolicy(ctx context.Context, rctx *accountReconcileContext) error {
@@ -671,9 +663,10 @@ func (r *S3TenantAccountReconciler) derivePhase(ctx context.Context, rctx *accou
 	deletion := meta.IsStatusConditionTrue(rctx.Account.Status.Conditions, s3v1alpha1.ConditionTypeDeletionTimestampReached)
 
 	// workout if the account is ready.
-	reason, message := kube.SummarizeNotReady(rctx.Account.Status.Conditions, rctx.Account.GetGeneration(), accountReadinessChecks...)
-	if reason == "" {
+	summary := kube.Summarize(rctx.Account.Status.Conditions, rctx.Account.GetGeneration(), accountReadinessChecks...)
+	if summary.Status == metav1.ConditionTrue {
 		log.V(1).Info("Account is ready")
+		var message string
 		if bound {
 			log.V(1).Info("Account is bound to S3Tenant")
 			rctx.Account.Status.Phase = s3v1alpha1.PhaseBound
@@ -688,9 +681,9 @@ func (r *S3TenantAccountReconciler) derivePhase(ctx context.Context, rctx *accou
 		}
 		r.setCondition(rctx.Account, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, message)
 	} else {
-		log.V(1).Info("S3TenantAccount is not ready", "reason", reason, "message", message)
+		log.V(1).Info("S3TenantAccount is not ready", "status", summary.Status, "reason", summary.Reason, "message", summary.Message)
 		rctx.Account.Status.Phase = s3v1alpha1.PhaseFailed
-		r.setCondition(rctx.Account, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, reason, message)
+		r.setCondition(rctx.Account, s3v1alpha1.ConditionTypeReady, summary.Status, summary.Reason, summary.Message)
 	}
 
 	// Handle retention-related phase transitions.

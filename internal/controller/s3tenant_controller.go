@@ -144,8 +144,9 @@ func (r *S3TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		rctx.S3Tenant.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	// Due to condition tracking status always needs to be updated.
-	if updateErr := r.Status().Patch(ctx, rctx.S3Tenant, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.S3Tenant, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -191,23 +192,19 @@ func (r *S3TenantReconciler) doReconcile(ctx context.Context, rctx *tenantReconc
 		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "AccountUpdateFailed", fmt.Sprintf("Failed to hand the spec to S3TenantAccount %s: %s", rctx.Account.Name, err.Error()))
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "ConfigurationPending", fmt.Sprintf("Waiting for S3TenantAccount %s to pick up the updated spec", rctx.Account.Name))
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "ConfigurationPending", fmt.Sprintf("Waiting for S3TenantAccount %s to pick up the updated spec", rctx.Account.Name))
+		pending := fmt.Sprintf("Waiting for S3TenantAccount %s to pick up the updated spec", rctx.Account.Name)
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "ConfigurationPending", pending)
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "ConfigurationPending", pending)
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionFalse, "ConfigurationPending", pending)
 		return nil // requeue to ensure the spec is updated
 	}
 
-	// Check whether the configuration has been handed to the account.
-	if rctx.Account.Status.Phase == s3v1alpha1.PhaseBound {
-		if equality.Semantic.DeepEqual(rctx.S3Tenant.Spec.CommonTenantSpec, rctx.Account.Spec.CommonTenantSpec) {
-			r.emitEvent(rctx, corev1.EventTypeNormal, EventConfigurationApplied,
-				"S3TenantAccount has successfully applied all configuration changes")
-			r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionTrue,
-				"ConfigurationSynced", fmt.Sprintf("The spec is handed to S3TenantAccount %s", rctx.Account.Name))
-		} else {
-			r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionFalse,
-				"ConfigurationPending", fmt.Sprintf("Waiting for S3TenantAccount %s to pick up the updated spec", rctx.Account.Name))
-		}
+	specHandedOver := equality.Semantic.DeepEqual(rctx.S3Tenant.Spec.CommonTenantSpec, rctx.Account.Spec.CommonTenantSpec)
+	if rctx.Account.Status.Phase == s3v1alpha1.PhaseBound && specHandedOver {
+		r.emitEvent(rctx, corev1.EventTypeNormal, EventConfigurationApplied,
+			"S3TenantAccount has successfully applied all configuration changes")
 	}
+	r.reportConfigurationSynced(rctx, specHandedOver)
 
 	// certain annotations need to be set on the tenantAccount.
 	err = r.reconcileTenantAnnotations(ctx, rctx)
@@ -262,16 +259,31 @@ func (r *S3TenantReconciler) doReconcile(ctx context.Context, rctx *tenantReconc
 }
 
 func (r *S3TenantReconciler) setCondition(s3Tenant *s3v1alpha1.S3Tenant, condType string, status metav1.ConditionStatus, reason string, message string) {
-	// add or update with given condition.
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: s3Tenant.GetGeneration(),
-	}
+	kube.SetCondition(&s3Tenant.Status.Conditions, s3Tenant.GetGeneration(), condType, status, reason, message)
+}
 
-	meta.SetStatusCondition(&s3Tenant.Status.Conditions, condition)
+// reportConfigurationSynced reports whether the bound S3TenantAccount has applied the
+// tenant's current spec. Only the outcome is mirrored: the account's own messages can carry
+// backend details meant for platform administrators.
+func (r *S3TenantReconciler) reportConfigurationSynced(rctx *tenantReconcileContext, specHandedOver bool) {
+	account := rctx.Account
+
+	switch {
+	case !specHandedOver:
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionFalse,
+			"ConfigurationPending", fmt.Sprintf("Waiting for S3TenantAccount %s to pick up the updated spec", account.Name))
+	case account.Status.Phase != s3v1alpha1.PhaseBound:
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionUnknown,
+			"AccountNotReady", fmt.Sprintf("S3TenantAccount %s is not bound yet (phase %s)", account.Name, account.Status.Phase))
+	case account.Status.ObservedGeneration != account.Generation:
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionFalse,
+			"ConfigurationPending", fmt.Sprintf("Waiting for S3TenantAccount %s to apply the updated spec", account.Name))
+	default:
+		// A bound account that observed its current generation reconciled it without error:
+		// its Bound phase requires Synced to be True for that generation.
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionTrue,
+			"ConfigurationApplied", fmt.Sprintf("S3TenantAccount %s has applied the current spec", account.Name))
+	}
 }
 
 // tenantReadinessChecks are the conditions that must all be True for an S3Tenant to be Ready.
@@ -302,16 +314,16 @@ func (r *S3TenantReconciler) deriveReadiness(ctx context.Context, s3Tenant *s3v1
 	// The phase reports the binding intent; whether the account is usable is up to Ready.
 	s3Tenant.Status.Phase = s3v1alpha1.PhaseBound
 
-	reason, message := kube.SummarizeNotReady(s3Tenant.Status.Conditions, s3Tenant.GetGeneration(), tenantReadinessChecks...)
-	if reason == "" {
+	summary := kube.Summarize(s3Tenant.Status.Conditions, s3Tenant.GetGeneration(), tenantReadinessChecks...)
+	if summary.Status == metav1.ConditionTrue {
 		log.V(1).Info("S3Tenant is ready")
 		r.setCondition(s3Tenant, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "S3Tenant is bound and ready for buckets")
 
 		return
 	}
 
-	log.V(1).Info("S3Tenant is not ready", "reason", reason, "message", message)
-	r.setCondition(s3Tenant, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, reason, message)
+	log.V(1).Info("S3Tenant is not ready", "status", summary.Status, "reason", summary.Reason, "message", summary.Message)
+	r.setCondition(s3Tenant, s3v1alpha1.ConditionTypeReady, summary.Status, summary.Reason, summary.Message)
 }
 
 func (r *S3TenantReconciler) reconcileTenantAccountReference(ctx context.Context, rctx *tenantReconcileContext) (err error) {

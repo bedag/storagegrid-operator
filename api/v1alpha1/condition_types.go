@@ -75,8 +75,9 @@ const (
 	// ConditionTypeS3ObjectLockSupported reports whether S3 Object Lock is enabled grid-wide.
 	ConditionTypeS3ObjectLockSupported = "S3ObjectLockSupported"
 
-	// ConditionTypeConfigurationSynced reports, on an S3Tenant, whether its spec has been
-	// handed to the bound S3TenantAccount.
+	// ConditionTypeConfigurationSynced reports, on an S3Tenant, whether the bound
+	// S3TenantAccount has applied the tenant's current spec: False while the change is still
+	// on its way, Unknown while the account is not bound.
 	ConditionTypeConfigurationSynced = "ConfigurationSynced"
 
 	// ConditionTypeObjectLockSynced reports whether the bucket's S3 Object Lock

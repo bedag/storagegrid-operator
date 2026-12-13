@@ -117,9 +117,11 @@ type S3AccessStatus struct {
 	// +patchStrategy=merge
 	// +listType=map
 	// +listMapKey=type
+	// +kubebuilder:validation:MaxItems=32
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
 
-	// S3 Access Key ID for the access.
+	// AccessKeyId is the access key ID of this access's S3 user.
+	// +optional
 	AccessKeyId string `json:"accessKeyId,omitempty"`
 
 	// SecretRef is the operator-managed credentials Secret holding the raw access keypair
@@ -133,11 +135,12 @@ type S3AccessStatus struct {
 	// +optional
 	ConnectionDetailsSecretRef *corev1.LocalObjectReference `json:"connectionDetailsSecretRef,omitempty"`
 
-	// Applied policies for this access.
+	// AppliedPolicyRefs lists the policies, with their versions, applied to the S3 user.
 	// +optional
 	AppliedPolicyRefs []AppliedPolicyRef `json:"appliedPolicyRefs,omitempty"`
 
-	// Rendered policy document for this access, after applying the referenced policies and subpath restrictions.
+	// PolicyDocument is the policy applied to the S3 user, rendered from the referenced
+	// policies and the subpath restrictions.
 	// +optional
 	PolicyDocument string `json:"policyDocument,omitempty"`
 

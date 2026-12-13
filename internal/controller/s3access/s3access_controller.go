@@ -129,8 +129,9 @@ func (r *S3AccessReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		rctx.S3Access.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	// update the status of the s3access if it was updated during reconciliation.
-	if updateErr := r.Status().Patch(ctx, rctx.S3Access, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.S3Access, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -288,16 +289,7 @@ func (r *S3AccessReconciler) reconcileFinalizerAndDelete(ctx context.Context, rc
 }
 
 func (r *S3AccessReconciler) setCondition(s3access *s3v1alpha1.S3Access, condType string, status metav1.ConditionStatus, reason string, message string) {
-	// add or update with given condition.
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: s3access.GetGeneration(),
-	}
-
-	meta.SetStatusCondition(&s3access.Status.Conditions, condition)
+	kube.SetCondition(&s3access.Status.Conditions, s3access.GetGeneration(), condType, status, reason, message)
 }
 
 func (r *S3AccessReconciler) getAccessIdentifier(rctx *s3AccessReconcileContext) string {
@@ -709,17 +701,17 @@ func (r *S3AccessReconciler) deriveReadiness(ctx context.Context, rctx *s3Access
 		return
 	}
 
-	reason, message := kube.SummarizeNotReady(conditions, generation,
+	summary := kube.Summarize(conditions, generation,
 		kube.ReadinessCheck{Type: s3v1alpha1.ConditionTypeSynced},
 		kube.ReadinessCheck{Type: s3v1alpha1.ConditionTypeTenantReady})
-	log.V(1).Info("S3Access is not ready", "reason", reason, "message", message)
+	log.V(1).Info("S3Access is not ready", "status", summary.Status, "reason", summary.Reason, "message", summary.Message)
 
 	if !synced {
 		rctx.S3Access.Status.Phase = s3v1alpha1.S3AccessPhaseFailed
 	} else {
 		rctx.S3Access.Status.Phase = s3v1alpha1.S3AccessPhasePending
 	}
-	r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, reason, message)
+	r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReady, summary.Status, summary.Reason, summary.Message)
 }
 
 // findS3AccessesForS3Policy returns reconcile requests for all S3Accesses

@@ -118,44 +118,48 @@ type S3BucketSpec struct {
 
 // S3BucketStatus defines the observed state of S3Bucket.
 type S3BucketStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster.
-	// Important: Run "make" to regenerate code after modifying this file.
-
-	// S3 Access Key ID for the bucket admin.
+	// AccessKeyId is the access key ID of the bucket's administrative S3 keypair.
+	// +optional
 	AccessKeyId string `json:"accessKeyId,omitempty"`
 
-	// The region the bucket is created in.
+	// Region is the region the bucket was created in.
+	// +optional
 	Region string `json:"region,omitempty"`
 
-	// The bucketname is generated automatically to prevent duplication.
-	// Managed by the controller — set only after successful backend creation.
+	// BucketName is the bucket's name on the backend: spec.bucketName or, when unset, a
+	// generated unique name. Set once the bucket exists.
+	// +optional
 	BucketName string `json:"bucketName,omitempty"`
 
-	// BucketUsage is the total uf bytes and objects in this bucket.
+	// BucketUsage reports the number of objects and bytes stored in the bucket.
+	// +optional
 	BucketUsage BucketUsage `json:"bucketUsage,omitempty"`
 
-	// SecretRef for the bucket-admin s3 keys.
-	// secret will be created and overridden by the operator, defaults to <S3 Tenant>-s3-admin-keypair.
-	// the secret must contain the following keys:
-	//   data:
-	//     accessKeyId: <base64 encoded access key id>
-	//     secretAccessKey: <base64 encoded secret access key>
-	// this is the administrative keypair to manage this buckets and it's objects.
+	// S3AdminKeysSecretRef is the Secret holding the bucket's administrative S3 keypair
+	// (accessKeyId, secretAccessKey), which can manage this bucket and its objects. The
+	// operator creates it as s3bucket-<name>-s3-admin-keypair and overwrites changes to it.
 	// +optional
 	S3AdminKeysSecretRef *corev1.LocalObjectReference `json:"s3AdminKeysSecretRef"`
 
-	// s3 endpoint configuration for the bucket.
+	// S3EndpointConfig describes how to reach the bucket over the S3 API.
+	// +optional
 	S3EndpointConfig *S3EndpointConfig `json:"s3EndpointConfig,omitempty"`
 
-	// track last successfully applied policy (from deprecated bucketPolicyJson).
+	// LastAppliedPolicy is the bucket policy last applied from the deprecated
+	// spec.bucketPolicyJson. Internal: the operator uses it to detect drift.
+	// +optional
 	LastAppliedPolicy string `json:"lastAppliedPolicy,omitempty"`
 
-	// LastAppliedBucketPolicies is a fingerprint of the bucket policy last successfully applied
-	// from spec.bucketPolicies. Used for drift detection. Empty when no structured bucket policy is managed.
+	// LastAppliedBucketPolicies is a fingerprint of the bucket policy last applied from
+	// spec.bucketPolicies, empty when no structured bucket policy is managed.
+	// Internal: the operator uses it to detect drift.
+	// +optional
 	LastAppliedBucketPolicies string `json:"lastAppliedBucketPolicies,omitempty"`
 
-	// LastAppliedLifecycle is a fingerprint of the lifecycle configuration last successfully applied.
-	// Used by the operator for drift detection. Empty when no lifecycle configuration is managed.
+	// LastAppliedLifecycle is a fingerprint of the lifecycle configuration last applied,
+	// empty when no lifecycle configuration is managed.
+	// Internal: the operator uses it to detect drift.
+	// +optional
 	LastAppliedLifecycle string `json:"lastAppliedLifecycle,omitempty"`
 
 	// LastAppliedConsistency is the consistency value the operator last successfully applied.
@@ -186,22 +190,27 @@ type S3BucketStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Conditions describe the current state of the bucket. Ready summarizes Synced, TenantReady and Created. ObjectLockSynced,
-	// LifecycleSynced, ConsistencySynced and PolicySynced report the individual bucket
-	// settings; Draining and Deleting report long-running operations.
+	// Conditions describe the current state of the bucket. Ready summarizes Synced,
+	// TenantReady and Created. ObjectLockSynced, LifecycleSynced, ConsistencySynced and
+	// PolicySynced report the individual bucket settings; Draining and Deleting report
+	// long-running operations; OwnershipConflict reports a connection-details Secret owned
+	// by someone else.
 	// +optional
 	// +patchStrategy=merge
 	// +listType=map
 	// +listMapKey=type
+	// +kubebuilder:validation:MaxItems=32
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
 }
 
+// BucketUsage reports what a bucket stores.
 type BucketUsage struct {
-	// total objects stored in the S3 Bucket.
+	// ObjectCount is the number of objects stored in the bucket.
 	// +default=0
 	ObjectCount int `json:"objectCount"`
 
-	// total resources used by the S3 Bucket.
+	// Bytes is the amount of data stored in the bucket.
+	// +optional
 	Bytes *resource.Quantity `json:"bytes,omitempty"`
 }
 
@@ -329,7 +338,7 @@ type BucketDrainStatus struct {
 	// InitialObjectBytes is the total bytes when drain started.
 	InitialObjectBytes int64 `json:"initialObjectBytes,omitempty"`
 
-	// LastCheckedAt is when we last polled the backend for status.
+	// LastCheckedAt is when the operator last checked the drain progress on the backend.
 	// +optional
 	LastCheckedAt *metav1.Time `json:"lastCheckedAt,omitempty"`
 
@@ -343,9 +352,9 @@ type BucketDrainStatus struct {
 	// Message provides human-readable status information.
 	Message string `json:"message,omitempty"`
 
-	// NextPollInterval is when to requeue the next reconcile.
-	// Re-computed on every drain reconciliation based on current config + elapsed time.
-	// Allows config changes to take effect immediately.
+	// NextPollInterval is how long the operator waits before it checks the drain progress
+	// again. It is recomputed on every check from the current configuration and the elapsed
+	// time, so configuration changes take effect immediately.
 	NextPollInterval metav1.Duration `json:"nextPollInterval"`
 
 	// TODO: Future enhancement - add ProgressPercentage for better UX:

@@ -19,26 +19,57 @@ package kube
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// ReasonReconciling is reported for a condition that is missing or was set for an older
-// generation: the controller has not caught up with the latest spec yet.
-const ReasonReconciling = "Reconciling"
+const (
+	// ReasonReconciling is reported for a condition that is missing or was set for an older
+	// generation: the controller has not caught up with the latest spec yet.
+	ReasonReconciling = "Reconciling"
 
-// SetCondition adds or updates a condition, stamping it with the object's generation.
-// It returns true when the condition changed.
+	// ReasonNotReady is the fallback reason of a summary whose blocking condition has none.
+	ReasonNotReady = "NotReady"
+
+	// MaxConditionMessageLength bounds condition messages. metav1.Condition accepts at most
+	// 32768 characters, and one message above that makes the API server reject the whole
+	// status update. Messages often embed backend errors, which can be long (an HTML error
+	// page from a proxy, say), so they are cut well below the limit.
+	MaxConditionMessageLength = 10240
+
+	truncationMarker = " ... [truncated]"
+)
+
+// ConditionsAccessor is implemented by API types that report conditions in their status.
+type ConditionsAccessor interface {
+	GetConditions() []metav1.Condition
+	SetConditions(conditions []metav1.Condition)
+}
+
+// SetCondition adds or updates a condition, stamping it with the object's generation and
+// bounding its message. It returns true when the condition changed.
 func SetCondition(conditions *[]metav1.Condition, generation int64, conditionType string,
 	status metav1.ConditionStatus, reason, message string) bool {
 	return meta.SetStatusCondition(conditions, metav1.Condition{
 		Type:               conditionType,
 		Status:             status,
 		Reason:             reason,
-		Message:            message,
+		Message:            TruncateConditionMessage(message),
 		ObservedGeneration: generation,
 	})
+}
+
+// TruncateConditionMessage cuts a message to MaxConditionMessageLength characters, marking
+// the cut. Shorter messages are returned unchanged.
+func TruncateConditionMessage(message string) string {
+	if utf8.RuneCountInString(message) <= MaxConditionMessageLength {
+		return message
+	}
+
+	runes := []rune(message)
+	return string(runes[:MaxConditionMessageLength-utf8.RuneCountInString(truncationMarker)]) + truncationMarker
 }
 
 // RemoveConditions drops the given condition types, for example legacy types that a
@@ -52,6 +83,19 @@ func RemoveConditions(conditions *[]metav1.Condition, conditionTypes ...string) 
 	}
 
 	return removed
+}
+
+// PreserveTransitionTimes keeps the LastTransitionTime from previous for every condition
+// whose status is the same as there. A reconcile can set a condition False and later True
+// again (or the other way round); meta.SetStatusCondition stamps every flip with the current
+// time, which would make an unchanged condition look as if it had just transitioned.
+func PreserveTransitionTimes(previous []metav1.Condition, conditions []metav1.Condition) {
+	for i := range conditions {
+		before := meta.FindStatusCondition(previous, conditions[i].Type)
+		if before != nil && before.Status == conditions[i].Status && !before.LastTransitionTime.IsZero() {
+			conditions[i].LastTransitionTime = before.LastTransitionTime
+		}
+	}
 }
 
 // ReadinessCheck names a condition that has to be True for a resource to be Ready.
@@ -75,39 +119,81 @@ func IsConditionMet(conditions []metav1.Condition, generation int64, check Readi
 	return check.AllowStale || condition.ObservedGeneration == generation
 }
 
-// SummarizeNotReady explains why the checked conditions are not all met, in the style of
-// Cluster API's summary conditions. The reason is that of the first unmet condition, so it
-// can be shown in a kubectl printer column. The message lists every unmet condition as
-// "<Type>: <message>", joined by "; ". Both are empty when every check is met.
-func SummarizeNotReady(conditions []metav1.Condition, generation int64, checks ...ReadinessCheck) (reason, message string) {
-	parts := make([]string, 0, len(checks))
+// Summary is a summary condition derived from other conditions, in the style of Cluster
+// API's summary conditions.
+type Summary struct {
+	// Status is True when every check is met, False when at least one checked condition is
+	// False, and Unknown when nothing is False but a checked condition is Unknown, missing
+	// or was reported for an older generation - the controller cannot tell yet.
+	Status metav1.ConditionStatus
+	// Reason is the reason of the first False condition or, when there is none, of the
+	// first unmet one, so it can be shown in a kubectl printer column. Empty when True.
+	Reason string
+	// Message lists every unmet condition as "<Type>: <message>", joined by "; ".
+	// Empty when True.
+	Message string
+}
+
+// Summarize derives a summary from the checked conditions.
+func Summarize(conditions []metav1.Condition, generation int64, checks ...ReadinessCheck) Summary {
+	var (
+		parts                    []string
+		falseReason, otherReason string
+		foundFalse, foundUnmet   bool
+	)
+
 	for _, check := range checks {
 		if IsConditionMet(conditions, generation, check) {
 			continue
 		}
 
-		partReason, partMessage := describeUnmet(meta.FindStatusCondition(conditions, check.Type), generation, check)
-		if reason == "" {
-			reason = partReason
+		status, reason, message := describeUnmet(meta.FindStatusCondition(conditions, check.Type), generation, check)
+		parts = append(parts, fmt.Sprintf("%s: %s", check.Type, message))
+
+		switch {
+		case status == metav1.ConditionFalse && !foundFalse:
+			foundFalse, falseReason = true, reason
+		case status != metav1.ConditionFalse && !foundUnmet:
+			foundUnmet, otherReason = true, reason
 		}
-		parts = append(parts, fmt.Sprintf("%s: %s", check.Type, partMessage))
 	}
 
-	return reason, strings.Join(parts, "; ")
+	switch {
+	case foundFalse:
+		return Summary{Status: metav1.ConditionFalse, Reason: falseReason, Message: strings.Join(parts, "; ")}
+	case foundUnmet:
+		return Summary{Status: metav1.ConditionUnknown, Reason: otherReason, Message: strings.Join(parts, "; ")}
+	default:
+		return Summary{Status: metav1.ConditionTrue}
+	}
 }
 
-func describeUnmet(condition *metav1.Condition, generation int64, check ReadinessCheck) (reason, message string) {
+// describeUnmet returns how an unmet check contributes to a summary: False only for a
+// condition that is False and counts for this generation, Unknown otherwise.
+func describeUnmet(condition *metav1.Condition, generation int64, check ReadinessCheck) (metav1.ConditionStatus, string, string) {
 	switch {
 	case condition == nil:
-		return ReasonReconciling, "not reported yet"
+		return metav1.ConditionUnknown, ReasonReconciling, "not reported yet"
 	case !check.AllowStale && condition.ObservedGeneration != generation:
-		return ReasonReconciling, fmt.Sprintf("not yet reported for generation %d", generation)
+		return metav1.ConditionUnknown, ReasonReconciling, fmt.Sprintf("not yet reported for generation %d", generation)
 	}
 
-	message = condition.Message
+	status := metav1.ConditionUnknown
+	reason := condition.Reason
+	if condition.Status == metav1.ConditionFalse {
+		status = metav1.ConditionFalse
+	}
+	if reason == "" {
+		reason = ReasonNotReady
+		if status == metav1.ConditionUnknown {
+			reason = ReasonReconciling
+		}
+	}
+
+	message := condition.Message
 	if message == "" {
-		message = condition.Reason
+		message = reason
 	}
 
-	return condition.Reason, message
+	return status, reason, message
 }

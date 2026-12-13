@@ -23,7 +23,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
@@ -102,8 +101,9 @@ func (r *S3PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		rctx.Policy.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	// update the status of the policy if it was updated during reconciliation.
-	if updateErr := r.Status().Patch(ctx, rctx.Policy, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.Policy, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -212,16 +212,7 @@ func (r *S3PolicyReconciler) reconcileRenderedPolicy(ctx context.Context, rctx *
 }
 
 func (r *S3PolicyReconciler) setCondition(pol *s3v1alpha1.S3Policy, condType string, status metav1.ConditionStatus, reason string, message string) {
-	// add or update with given condition.
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: pol.GetGeneration(),
-	}
-
-	meta.SetStatusCondition(&pol.Status.Conditions, condition)
+	kube.SetCondition(&pol.Status.Conditions, pol.GetGeneration(), condType, status, reason, message)
 }
 
 // SetupWithManager sets up the controller with the Manager.

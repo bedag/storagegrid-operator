@@ -24,10 +24,12 @@ and borrows from the big CNCF operators:
    condition dashboards, alerts (`S3ResourceNotReady`) and `kubectl wait --for=condition=Ready`
    use.
 2. **`Ready` is derived, never set directly by a reconcile step** (policies are the one
-   exception, as they have no sub-conditions). When it is `False`, its `reason` is the reason
-   of the first condition that blocks it and its message lists every blocker as
-   `<Type>: <message>`, joined by `; ` (`kube.SummarizeNotReady`). When `True`, the reason
-   is `Available`.
+   exception, as they have no sub-conditions). `kube.Summarize` makes it `False` when a
+   condition it summarizes is `False`, `Unknown` when the controller cannot tell yet (a
+   summarized condition is missing, `Unknown`, or from an older generation) and `True`
+   otherwise, with reason `Available`. When not `True`, its `reason` is that of the first
+   `False` condition (else the first unmet one) and its message lists every blocker as
+   `<Type>: <message>`, joined by `; `.
 3. **A condition counts only if it was set for the current generation**, unless it records a
    fact (`Created`). A stale one reports reason `Reconciling`.
 4. **Waits are not failures.** A deletion blocked on linked buckets, a pending claim or a
@@ -44,6 +46,16 @@ and borrows from the big CNCF operators:
 7. **Renamed types are cleaned up.** Each controller removes
    `s3v1alpha1.LegacyConditionTypes` from status at the start of a reconcile, so upgraded
    objects do not show both the old and the new condition.
+8. **Status is written once per reconcile, and only when it changed**, with
+   `kube.PatchStatus`, which also keeps `lastTransitionTime` meaningful: it only moves when a
+   condition's status really changed, not when a reconcile set it False and True again.
+   See [Controller Patterns](./controller-patterns.md#writing-status).
+9. **Messages are bounded.** `kube.SetCondition` cuts messages to
+   `kube.MaxConditionMessageLength` (the API server rejects a status whose condition message
+   exceeds 32768 characters), and every `conditions` list is capped at 32 entries.
+10. **No stale True.** A condition the controller cannot evaluate in a reconcile is set to
+    `Unknown` (for example the S3Tenant's `ConfigurationSynced` while its account is not bound),
+    or carries an `observedGeneration` that shows it is from an older generation.
 
 ## Conditions by kind
 
@@ -59,7 +71,7 @@ and borrows from the big CNCF operators:
 | `Bound` | | | ✔ (phase only) | ✔ (in Ready) | | | |
 | `Created` | | | ✔ | | ✔ (in Ready) | | |
 | `Retained` / `RetainThenDelete` / `DeletionTimestampReached` | | | ✔ | | | | |
-| `ConfigurationSynced` | | | | ✔ | | | |
+| `ConfigurationSynced` (account applied the spec) | | | | ✔ | | | |
 | `TenantReady` | | | | | ✔ (in Ready) | ✔ (in Ready) | |
 | `ObjectLockSynced` / `LifecycleSynced` / `ConsistencySynced` / `PolicySynced` | | | | | ✔ | | |
 | `Draining` | | | | | ✔ | | |
@@ -103,8 +115,8 @@ and asks the user to involve a platform administrator if it persists.
 
 ## kubectl output
 
-Every kind prints `READY` and `REASON` (from the `Ready` condition), its phase where it has
-one, and `AGE`. Details that matter mostly to administrators (`StorageGrid`, `TenantClass`,
+Every kind prints `READY` and `REASON` (from the `Ready` condition; `READY` is `True`,
+`False` or `Unknown`), its phase where it has one, and `AGE`. Details that matter mostly to administrators (`StorageGrid`, `TenantClass`,
 account name, region, access key ID) are `priority=1` and show with `kubectl get -o wide`.
 
 ```console

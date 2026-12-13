@@ -269,27 +269,26 @@ type TenantDeletionPolicy struct {
 
 // StorageGridStatus defines the observed state of StorageGrid.
 type StorageGridStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster.
-	// Important: Run "make" to regenerate code after modifying this file.
-
-	// list of available regions for tenants.
+	// Regions lists the regions configured on the grid.
+	// +optional
 	Regions []string `json:"regions,omitempty"`
 
-	// DefaultRegion for buckets created in the StorageGrid.
+	// DefaultBucketRegion is the region buckets use when neither they nor their tenant set one.
 	// +optional
 	DefaultBucketRegion string `json:"defaultBucketRegion,omitempty"`
 
-	// Currently active tenant deletion policy.
+	// DefaultTenantDeletionPolicy is the deletion policy in effect for tenant accounts that
+	// do not set their own.
 	// +optional
 	// +kubebuilder:default={}
 	DefaultTenantDeletionPolicy *TenantDeletionPolicy `json:"defaultTenantDeletionPolicy,omitempty"`
 
-	// Currently active default S3 Object Lock retention ceiling in days, applied to tenants
-	// that do not set spec.s3ObjectLock.maxRetentionInDays themselves.
+	// DefaultMaxRetentionInDays is the S3 Object Lock retention ceiling in days in effect for
+	// tenants that do not set spec.s3ObjectLock.maxRetentionInDays themselves.
 	// +optional
 	DefaultMaxRetentionInDays int32 `json:"defaultMaxRetentionInDays,omitempty"`
 
-	// Usage of the StorageGrid summarizes the usage of all tenants.
+	// Usage summarizes the grid's tenants.
 	// +optional
 	StorageGridUsage StorageGridUsage `json:"usage,omitempty"`
 
@@ -297,9 +296,9 @@ type StorageGridStatus struct {
 	// +kubebuilder:default=false
 	Ready bool `json:"ready,omitempty"`
 
-	// S3ObjectLockAvailable indicates whether S3 Object Lock is enabled grid-wide.
-	// nil means the capability has not yet been probed (or last probe failed and no prior value exists).
-	// Derived from /grid/compliance-global complianceEnabled.
+	// S3ObjectLockAvailable reports whether S3 Object Lock is enabled grid-wide. It is unset
+	// until the capability has been probed successfully; the S3ObjectLockSupported condition
+	// carries the details.
 	// +optional
 	// +kubebuilder:default=false
 	S3ObjectLockAvailable *bool `json:"s3ObjectLockAvailable,omitempty"`
@@ -308,31 +307,20 @@ type StorageGridStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Conditions describe the current state of the grid. Ready summarizes Synced and Reachable; S3ObjectLockSupported reports
-	// the grid-wide S3 Object Lock capability.
+	// Conditions describe the current state of the grid. Ready summarizes Synced and
+	// Reachable; S3ObjectLockSupported reports the grid-wide S3 Object Lock capability.
 	// +optional
 	// +patchStrategy=merge
 	// +listType=map
 	// +listMapKey=type
+	// +kubebuilder:validation:MaxItems=32
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
 }
 
+// StorageGridUsage summarizes a grid's tenants.
 type StorageGridUsage struct {
-	// currently removed anything but the tenantCound because it's too hard to deal with due to potential duplicates.
-
-	// total objects stored by the StorageGrid from the linked tenants.
-	// +optional
-	// ObjectCount int64 `json:"objectCount,omitempty"`.
-
-	// total buckets created by the StorageGrid from the linked tenants.
-	// +optional
-	// BucketCount int `json:"bucketCount,omitempty"`.
-
-	// total bytes stored by the StorageGrid from the linked tenants.
-	// +optional
-	// UsedBytes *resource.Quantity `json:"bytes,omitempty"`.
-
-	// total tenants linked to the StorageGrid.
+	// TenantCount is reserved for the number of tenants on the grid. The operator does not
+	// populate it yet.
 	// +optional
 	TenantCount int `json:"tenantCount,omitempty"`
 }
@@ -342,7 +330,6 @@ type StorageGridUsage struct {
 // +kubebuilder:resource:scope=Cluster,shortName={"sg","sgs"}
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the StorageGrid is ready"
 // +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the StorageGrid is (not) ready"
-// +kubebuilder:printcolumn:name="Tenants",type="integer",JSONPath=".status.usage.tenantCount",description="Number of tenants on the grid"
 // +kubebuilder:printcolumn:name="ObjectLock",type="boolean",JSONPath=".status.s3ObjectLockAvailable",description="Whether S3 Object Lock is enabled grid-wide"
 // +kubebuilder:printcolumn:name="DeletionPolicy",type="string",JSONPath=".status.defaultTenantDeletionPolicy.policy",description="Deletion policy by default for tenants"
 // +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".spec.managementEndpoint",description="Management API endpoint",priority=1

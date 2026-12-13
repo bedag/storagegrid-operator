@@ -178,10 +178,12 @@ spec:
             description: S3AccessStatus defines the observed state of S3Access.
             properties:
               accessKeyId:
-                description: S3 Access Key ID for the access.
+                description: AccessKeyId is the access key ID of this access's S3
+                  user.
                 type: string
               appliedPolicyRefs:
-                description: Applied policies for this access.
+                description: AppliedPolicyRefs lists the policies, with their versions,
+                  applied to the S3 user.
                 items:
                   description: AppliedPolicyRef describes a policy that has been applied
                     to this S3Access.
@@ -263,6 +265,7 @@ spec:
                   - status
                   - type
                   type: object
+                maxItems: 32
                 type: array
                 x-kubernetes-list-map-keys:
                 - type
@@ -296,8 +299,9 @@ spec:
                   Tools should rely on conditions instead.
                 type: string
               policyDocument:
-                description: Rendered policy document for this access, after applying
-                  the referenced policies and subpath restrictions.
+                description: |-
+                  PolicyDocument is the policy applied to the S3 user, rendered from the referenced
+                  policies and the subpath restrictions.
                 type: string
               secretRef:
                 description: |-

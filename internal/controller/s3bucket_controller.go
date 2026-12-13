@@ -151,8 +151,9 @@ func (r *S3BucketReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		rctx.Bucket.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	// update the status of the account if it was updated during reconciliation.
-	if updateErr := r.Status().Patch(ctx, rctx.Bucket, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.Bucket, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -246,6 +247,7 @@ func (r *S3BucketReconciler) doReconcile(ctx context.Context, rctx *bucketReconc
 	if createdCondition == nil || createdCondition.Status != metav1.ConditionTrue {
 		// make sure proper region is set before trying to create or import the bucket.
 		if err := r.reconcileRegion(ctx, rctx); err != nil {
+			r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "InvalidRegion", err.Error())
 			return err
 		}
 
@@ -2043,15 +2045,7 @@ func humanizeBytes(bytes int64) string {
 }
 
 func (r *S3BucketReconciler) setCondition(bucket *s3v1alpha1.S3Bucket, condType string, status metav1.ConditionStatus, reason string, message string) {
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: bucket.GetGeneration(),
-	}
-
-	meta.SetStatusCondition(&bucket.Status.Conditions, condition)
+	kube.SetCondition(&bucket.Status.Conditions, bucket.GetGeneration(), condType, status, reason, message)
 }
 
 // bucketReadinessChecks are the conditions that must all be True for an S3Bucket to be Ready.
@@ -2070,7 +2064,7 @@ func (r *S3BucketReconciler) deriveReadiness(ctx context.Context, rctx *bucketRe
 
 	conditions := rctx.Bucket.Status.Conditions
 	generation := rctx.Bucket.GetGeneration()
-	reason, message := kube.SummarizeNotReady(conditions, generation, bucketReadinessChecks...)
+	summary := kube.Summarize(conditions, generation, bucketReadinessChecks...)
 
 	// Determine phase and ready condition based on condition states.
 	// Special case: Draining and Deleting phases take precedence.
@@ -2100,14 +2094,14 @@ func (r *S3BucketReconciler) deriveReadiness(ctx context.Context, rctx *bucketRe
 	}
 
 	// Derive readiness based on conditions.
-	if reason == "" {
+	if summary.Status == metav1.ConditionTrue {
 		log.V(1).Info("Bucket is ready")
 		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhaseReady
 		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "Bucket is created and ready to use")
 		return
 	}
 
-	log.V(1).Info("Bucket is not ready", "reason", reason, "message", message)
+	log.V(1).Info("Bucket is not ready", "status", summary.Status, "reason", summary.Reason, "message", summary.Message)
 	switch {
 	case !kube.IsConditionMet(conditions, generation, bucketReadinessChecks[0]):
 		// Reconciliation failed.
@@ -2116,7 +2110,7 @@ func (r *S3BucketReconciler) deriveReadiness(ctx context.Context, rctx *bucketRe
 		// Waiting for the tenant or for the bucket to be created.
 		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhasePending
 	}
-	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, reason, message)
+	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, summary.Status, summary.Reason, summary.Message)
 }
 
 // bucket name needs to be unique across the entire storagegrid.

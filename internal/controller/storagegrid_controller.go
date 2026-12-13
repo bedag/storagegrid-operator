@@ -120,8 +120,9 @@ func (r *StorageGridReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		rctx.SG.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	// Due to condition tracking status always needs to be updated.
-	if updateErr := r.Status().Patch(ctx, rctx.SG, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.SG, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -229,8 +230,8 @@ var gridReadinessChecks = []kube.ReadinessCheck{
 func (r *StorageGridReconciler) deriveReadiness(ctx context.Context, sg *s3v1alpha1.StorageGrid) {
 	log := log.FromContext(ctx)
 
-	reason, message := kube.SummarizeNotReady(sg.Status.Conditions, sg.GetGeneration(), gridReadinessChecks...)
-	if reason == "" {
+	summary := kube.Summarize(sg.Status.Conditions, sg.GetGeneration(), gridReadinessChecks...)
+	if summary.Status == metav1.ConditionTrue {
 		log.V(1).Info("StorageGrid is ready")
 		sg.Status.Ready = true
 		r.setCondition(sg, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "StorageGrid is reachable and healthy")
@@ -238,9 +239,9 @@ func (r *StorageGridReconciler) deriveReadiness(ctx context.Context, sg *s3v1alp
 		return
 	}
 
-	log.V(1).Info("StorageGrid is not ready", "reason", reason, "message", message)
+	log.V(1).Info("StorageGrid is not ready", "status", summary.Status, "reason", summary.Reason, "message", summary.Message)
 	sg.Status.Ready = false
-	r.setCondition(sg, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, reason, message)
+	r.setCondition(sg, s3v1alpha1.ConditionTypeReady, summary.Status, summary.Reason, summary.Message)
 }
 
 func (r *StorageGridReconciler) finalize(ctx context.Context, sg *s3v1alpha1.StorageGrid) error {
@@ -479,16 +480,7 @@ func (r *StorageGridReconciler) reconcileGridHealth(ctx context.Context, rctx *s
 }
 
 func (r *StorageGridReconciler) setCondition(sg *s3v1alpha1.StorageGrid, condType string, status metav1.ConditionStatus, reason string, message string) {
-	// add or update with given condition.
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: sg.GetGeneration(),
-	}
-
-	meta.SetStatusCondition(&sg.Status.Conditions, condition)
+	kube.SetCondition(&sg.Status.Conditions, sg.GetGeneration(), condType, status, reason, message)
 }
 
 // emitEvent emits a Kubernetes event immediately.

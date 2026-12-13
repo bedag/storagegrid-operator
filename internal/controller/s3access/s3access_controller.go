@@ -75,6 +75,14 @@ type s3AccessReconcileContext struct {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
+// accessConditionRenames carries the condition types older operator versions set over to the
+// current ones, so the first reconcile after an upgrade derives phases and event gates from
+// the same state.
+var accessConditionRenames = []kube.ConditionRename{
+	{From: s3v1alpha1.LegacyConditionTypeReconcileSucceeded, To: s3v1alpha1.ConditionTypeSynced},
+	{From: s3v1alpha1.LegacyConditionTypeBackingResourceReady, To: s3v1alpha1.ConditionTypeTenantReady},
+}
+
 func (r *S3AccessReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx).WithValues("s3access", req.NamespacedName)
 	log.V(1).Info("Starting reconciliation")
@@ -99,8 +107,8 @@ func (r *S3AccessReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	statusBase := rctx.S3Access.DeepCopy()
 
-	// Drop condition types older operator versions set.
-	kube.RemoveConditions(&rctx.S3Access.Status.Conditions, s3v1alpha1.LegacyConditionTypes...)
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&rctx.S3Access.Status.Conditions, accessConditionRenames, s3v1alpha1.LegacyConditionTypes...)
 
 	err := r.doReconcile(ctx, rctx)
 

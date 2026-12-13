@@ -83,8 +83,8 @@ func (r *GlobalS3PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	statusBase := rctx.Policy.DeepCopy()
 
-	// Drop condition types older operator versions set.
-	kube.RemoveConditions(&rctx.Policy.Status.Conditions, s3v1alpha1.LegacyConditionTypes...)
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&rctx.Policy.Status.Conditions, policyConditionRenames, s3v1alpha1.LegacyConditionTypes...)
 
 	err := r.doReconcile(ctx, rctx)
 	rctx.Policy.Status.ObservedGeneration = rctx.Policy.Generation

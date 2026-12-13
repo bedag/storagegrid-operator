@@ -64,6 +64,13 @@ const (
 // +kubebuilder:rbac:groups=s3.bedag.ch,resources=s3tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
+// gridConditionRenames carries the condition types older operator versions set over to the
+// current ones, so the first reconcile after an upgrade derives phases and event gates from
+// the same state.
+var gridConditionRenames = []kube.ConditionRename{
+	{From: s3v1alpha1.LegacyConditionTypeReconcileSucceeded, To: s3v1alpha1.ConditionTypeSynced},
+}
+
 // Reconcile is part of the main kubernetes reconciliation loop which aims to.
 // move the current state of the cluster closer to the desired state.
 //
@@ -91,8 +98,8 @@ func (r *StorageGridReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	statusBase := sg.DeepCopy()
 
-	// Drop condition types older operator versions set.
-	kube.RemoveConditions(&sg.Status.Conditions, s3v1alpha1.LegacyConditionTypes...)
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&sg.Status.Conditions, gridConditionRenames, s3v1alpha1.LegacyConditionTypes...)
 	err := r.doReconcile(ctx, rctx)
 
 	// use conditions to derive the readiness state.

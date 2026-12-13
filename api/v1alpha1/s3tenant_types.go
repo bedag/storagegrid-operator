@@ -67,8 +67,9 @@ type S3TenantStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Conditions describe the current state of the tenant. Ready summarizes the others:
-	// Synced, Bound, ConfigurationSynced and, while terminating, Deleting.
+	// Conditions describe the current state of the tenant. Ready summarizes Synced and
+	// Bound, and while the tenant terminates carries the reason of Deleting.
+	// ConfigurationSynced reports whether the account has applied the latest spec.
 	// +optional
 	// +patchStrategy=merge
 	// +listType=map

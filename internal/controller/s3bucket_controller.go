@@ -95,6 +95,17 @@ type bucketReconcileContext struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
+// bucketConditionRenames carries the condition types older operator versions set over to the
+// current ones, so the first reconcile after an upgrade derives phases and event gates from
+// the same state.
+// On buckets ConfigurationSynced was renamed to ObjectLockSynced (S3Tenant keeps
+// ConfigurationSynced with its own meaning).
+var bucketConditionRenames = []kube.ConditionRename{
+	{From: s3v1alpha1.LegacyConditionTypeReconcileSucceeded, To: s3v1alpha1.ConditionTypeSynced},
+	{From: s3v1alpha1.LegacyConditionTypeBackingResourceReady, To: s3v1alpha1.ConditionTypeTenantReady},
+	{From: s3v1alpha1.ConditionTypeConfigurationSynced, To: s3v1alpha1.ConditionTypeObjectLockSynced},
+}
+
 // Reconcile is part of the main kubernetes reconciliation loop.
 func (r *S3BucketReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx).WithValues("s3bucket", req.NamespacedName)
@@ -119,10 +130,9 @@ func (r *S3BucketReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// Perform the main reconciliation.
 	statusBase := rctx.Bucket.DeepCopy()
 
-	// Drop condition types older operator versions set. ConfigurationSynced was renamed to
-	// ObjectLockSynced on buckets (S3Tenant still uses it with its own meaning).
-	kube.RemoveConditions(&rctx.Bucket.Status.Conditions, s3v1alpha1.LegacyConditionTypes...)
-	kube.RemoveConditions(&rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeConfigurationSynced)
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&rctx.Bucket.Status.Conditions, bucketConditionRenames, s3v1alpha1.LegacyConditionTypes...)
+	normalizeLegacyCreatedReason(rctx.Bucket.Status.Conditions)
 
 	err := r.doReconcile(ctx, rctx)
 
@@ -247,7 +257,9 @@ func (r *S3BucketReconciler) doReconcile(ctx context.Context, rctx *bucketReconc
 	if createdCondition == nil || createdCondition.Status != metav1.ConditionTrue {
 		// make sure proper region is set before trying to create or import the bucket.
 		if err := r.reconcileRegion(ctx, rctx); err != nil {
-			r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "InvalidRegion", err.Error())
+			// Like a bucket name conflict, this needs a spec change before the bucket can be
+			// created, so it is reported on Created and leaves Synced (and the phase) alone.
+			r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeCreated, metav1.ConditionFalse, "InvalidRegion", err.Error())
 			return err
 		}
 
@@ -2046,6 +2058,20 @@ func humanizeBytes(bytes int64) string {
 
 func (r *S3BucketReconciler) setCondition(bucket *s3v1alpha1.S3Bucket, condType string, status metav1.ConditionStatus, reason string, message string) {
 	kube.SetCondition(&bucket.Status.Conditions, bucket.GetGeneration(), condType, status, reason, message)
+}
+
+// normalizeLegacyCreatedReason undoes what older versions did to Created: they overwrote its
+// reason and message whenever they applied a bucket policy. PolicySynced reports that now.
+func normalizeLegacyCreatedReason(conditions []metav1.Condition) {
+	created := meta.FindStatusCondition(conditions, s3v1alpha1.ConditionTypeCreated)
+	if created == nil || created.Status != metav1.ConditionTrue {
+		return
+	}
+
+	switch created.Reason {
+	case "PolicyApplied", "PolicyDeleted", "BucketPoliciesApplied", "BucketPoliciesRemoved":
+		created.Reason, created.Message = "BucketCreated", "Bucket exists on the backend"
+	}
 }
 
 // bucketReadinessChecks are the conditions that must all be True for an S3Bucket to be Ready.

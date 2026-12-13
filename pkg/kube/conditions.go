@@ -85,6 +85,49 @@ func RemoveConditions(conditions *[]metav1.Condition, conditionTypes ...string) 
 	return removed
 }
 
+// MigrateCondition carries a condition type an older operator version set over to its new
+// type: when the new type is not set yet, the old condition is copied under the new type with
+// its status, reason, message, generation and transition time, so phases and event gates that
+// read the new type see the same state across the upgrade. The old type is removed either
+// way. It returns true when anything changed.
+func MigrateCondition(conditions *[]metav1.Condition, from, to string) bool {
+	old := meta.FindStatusCondition(*conditions, from)
+	if old == nil {
+		return false
+	}
+
+	if meta.FindStatusCondition(*conditions, to) == nil {
+		renamed := *old
+		renamed.Type = to
+		*conditions = append(*conditions, renamed)
+	}
+	meta.RemoveStatusCondition(conditions, from)
+
+	return true
+}
+
+// ConditionRename maps a condition type an older operator version set onto its replacement.
+type ConditionRename struct {
+	From string
+	To   string
+}
+
+// MigrateConditions applies MigrateCondition for every rename, in order, and then removes
+// the given legacy types that have no replacement. It returns true when anything changed.
+func MigrateConditions(conditions *[]metav1.Condition, renames []ConditionRename, legacy ...string) bool {
+	changed := false
+	for _, rename := range renames {
+		if MigrateCondition(conditions, rename.From, rename.To) {
+			changed = true
+		}
+	}
+	if RemoveConditions(conditions, legacy...) {
+		changed = true
+	}
+
+	return changed
+}
+
 // PreserveTransitionTimes keeps the LastTransitionTime from previous for every condition
 // whose status is the same as there. A reconcile can set a condition False and later True
 // again (or the other way round); meta.SetStatusCondition stamps every flip with the current

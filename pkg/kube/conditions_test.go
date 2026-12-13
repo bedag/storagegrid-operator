@@ -151,6 +151,39 @@ func TestPreserveTransitionTimes(t *testing.T) {
 	}
 }
 
+func TestMigrateCondition(t *testing.T) {
+	stamp := metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	conditions := []metav1.Condition{
+		{Type: "ReconcileSucceeded", Status: metav1.ConditionTrue, Reason: "ReconcileSucceeded", Message: "ok", ObservedGeneration: 3, LastTransitionTime: stamp},
+		{Type: "BackingResourceReady", Status: metav1.ConditionFalse, Reason: "Old"},
+		{Type: "TenantReady", Status: metav1.ConditionTrue, Reason: "New"},
+	}
+
+	if !MigrateCondition(&conditions, "ReconcileSucceeded", "Synced") {
+		t.Fatal("expected the migration to be reported")
+	}
+	synced := conditions[len(conditions)-1]
+	if synced.Type != "Synced" || synced.Status != metav1.ConditionTrue || synced.Reason != "ReconcileSucceeded" ||
+		synced.Message != "ok" || synced.ObservedGeneration != 3 || !synced.LastTransitionTime.Equal(&stamp) {
+		t.Errorf("migrated condition = %+v, want the old one under the new type", synced)
+	}
+
+	// The new type is already set: it wins and the old one is just removed.
+	MigrateCondition(&conditions, "BackingResourceReady", "TenantReady")
+	for _, c := range conditions {
+		if c.Type == "ReconcileSucceeded" || c.Type == "BackingResourceReady" {
+			t.Errorf("legacy condition %s was not removed", c.Type)
+		}
+		if c.Type == "TenantReady" && c.Reason != "New" {
+			t.Errorf("an existing condition must not be overwritten, got reason %q", c.Reason)
+		}
+	}
+
+	if MigrateCondition(&conditions, "Missing", "Other") {
+		t.Error("expected nothing to be reported for a missing condition")
+	}
+}
+
 func TestRemoveConditions(t *testing.T) {
 	conditions := []metav1.Condition{{Type: "ReconcileSucceeded"}, {Type: "Ready"}}
 

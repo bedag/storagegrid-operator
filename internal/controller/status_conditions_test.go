@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	s3v1alpha1 "github.com/bedag/storagegrid-operator/api/v1alpha1"
+	"github.com/bedag/storagegrid-operator/pkg/kube"
 )
 
 func statusAccountReconciler() *S3TenantAccountReconciler {
@@ -98,6 +99,71 @@ var _ = Describe("S3Tenant status", func() {
 		ready := meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeReady)
 		Expect(ready.Status).To(Equal(metav1.ConditionUnknown))
 		Expect(ready.Reason).To(Equal("Reconciling"))
+	})
+
+	Context("upgrades and hand-offs (AccountNotReady is emitted only on entry)", func() {
+		failedAccount := &s3v1alpha1.S3TenantAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: "acct"},
+			Status:     s3v1alpha1.S3TenantAccountStatus{Phase: s3v1alpha1.PhaseFailed},
+		}
+
+		It("carries a legacy AccountReady over to Bound, so the first reconcile after an upgrade stays quiet", func() {
+			tenant := liveTenant(
+				condition(s3v1alpha1.LegacyConditionTypeAccountReady, metav1.ConditionFalse, "AccountNotReady", "S3TenantAccount acct is in phase Failed", 1),
+				condition(s3v1alpha1.LegacyConditionTypeReconcileSucceeded, metav1.ConditionTrue, "ReconcileSucceeded", "", 1),
+				condition(s3v1alpha1.LegacyConditionTypePending, metav1.ConditionTrue, "TenantAccountNotPhaseBound", "", 1),
+			)
+			kube.MigrateConditions(&tenant.Status.Conditions, tenantConditionRenames, s3v1alpha1.LegacyConditionTypes...)
+
+			Expect(meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.LegacyConditionTypeAccountReady)).To(BeNil())
+			Expect(meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.LegacyConditionTypePending)).To(BeNil())
+			Expect(meta.IsStatusConditionTrue(tenant.Status.Conditions, s3v1alpha1.ConditionTypeSynced)).To(BeTrue())
+
+			r := newTenantReconciler(tenant)
+			recorder := r.Recorder.(*record.FakeRecorder)
+			rctx := &tenantReconcileContext{S3Tenant: tenant, Account: failedAccount}
+			rctx.previousBound = meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeBound).DeepCopy()
+
+			r.reconcileTenantAccountStatus(ctx, rctx)
+			Expect(recorder.Events).To(BeEmpty(), "the old controller had already reported this account as not ready")
+		})
+
+		It("keeps a False Bound reason through a spec hand-off", func() {
+			tenant := liveTenant()
+			r := newTenantReconciler(tenant)
+			recorder := r.Recorder.(*record.FakeRecorder)
+			rctx := &tenantReconcileContext{S3Tenant: tenant, Account: failedAccount}
+
+			// The account is not ready and the tenant has said so.
+			r.reconcileTenantAccountStatus(ctx, rctx)
+			Expect(recorder.Events).To(HaveLen(1))
+			<-recorder.Events
+
+			// The user edits the spec: the hand-off loop keeps the reason ...
+			rctx.previousBound = meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeBound).DeepCopy()
+			r.reportBindingPending(rctx, "ConfigurationPending", "Waiting for S3TenantAccount acct to pick up the updated spec")
+			bound := meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeBound)
+			Expect(bound.Status).To(Equal(metav1.ConditionFalse))
+			Expect(bound.Reason).To(Equal("AccountNotReady"))
+
+			// ... so the next loop does not report the same account again.
+			rctx.previousBound = bound.DeepCopy()
+			r.reconcileTenantAccountStatus(ctx, rctx)
+			Expect(recorder.Events).To(BeEmpty())
+		})
+
+		It("reports the hand-off when the tenant was bound", func() {
+			tenant := liveTenant(condition(s3v1alpha1.ConditionTypeBound, metav1.ConditionTrue, "AccountBound", "", 2))
+			r := newTenantReconciler(tenant)
+			rctx := &tenantReconcileContext{S3Tenant: tenant, Account: failedAccount}
+			rctx.previousBound = meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeBound).DeepCopy()
+
+			r.reportBindingPending(rctx, "ConfigurationPending", "Waiting for S3TenantAccount acct to pick up the updated spec")
+
+			bound := meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeBound)
+			Expect(bound.Status).To(Equal(metav1.ConditionFalse))
+			Expect(bound.Reason).To(Equal("ConfigurationPending"))
+		})
 	})
 
 	Context("ConfigurationSynced", func() {
@@ -252,6 +318,29 @@ var _ = Describe("S3Bucket status", func() {
 
 		Expect(b.Status.Phase).To(Equal(s3v1alpha1.BucketPhaseReady))
 		Expect(meta.IsStatusConditionTrue(b.Status.Conditions, s3v1alpha1.ConditionTypeReady)).To(BeTrue())
+	})
+
+	It("keeps a waiting bucket Pending across an upgrade by carrying legacy conditions over", func() {
+		// Status as the previous version left it: the finalizer loop succeeded, the bucket is
+		// not created yet (for example because spec.region is invalid).
+		b := bucket(
+			condition(s3v1alpha1.LegacyConditionTypeReconcileSucceeded, metav1.ConditionTrue, "ReconcileSucceeded", "", 3),
+			condition(s3v1alpha1.LegacyConditionTypeBackingResourceReady, metav1.ConditionTrue, "TenantReady", "", 3),
+		)
+		kube.MigrateConditions(&b.Status.Conditions, bucketConditionRenames, s3v1alpha1.LegacyConditionTypes...)
+
+		statusBucketReconciler().deriveReadiness(ctx, &bucketReconcileContext{Bucket: b})
+		Expect(b.Status.Phase).To(Equal(s3v1alpha1.BucketPhasePending), "dropping ReconcileSucceeded would make this Failed")
+	})
+
+	It("resets a Created reason that older versions overwrote with a policy reason", func() {
+		b := bucket(condition(s3v1alpha1.ConditionTypeCreated, metav1.ConditionTrue, "BucketPoliciesApplied", "Structured bucket policy applied successfully", 1))
+
+		normalizeLegacyCreatedReason(b.Status.Conditions)
+
+		created := meta.FindStatusCondition(b.Status.Conditions, s3v1alpha1.ConditionTypeCreated)
+		Expect(created.Status).To(Equal(metav1.ConditionTrue))
+		Expect(created.Reason).To(Equal("BucketCreated"))
 	})
 
 	It("is Failed when the reconcile failed and Pending while waiting for the tenant", func() {

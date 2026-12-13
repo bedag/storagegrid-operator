@@ -119,8 +119,9 @@ const (
 	ConditionTypeDeletionTimestampReached = "DeletionTimestampReached"
 )
 
-// Legacy condition types. They were replaced by the vocabulary above and are removed from
-// a resource's status the next time it is reconciled.
+// Legacy condition types. They were replaced by the vocabulary above. On the first reconcile
+// after an upgrade each controller carries them over to their replacement (when that is not
+// set yet) and removes them, so phases and event gates see the same state across the upgrade.
 const (
 	// LegacyConditionTypeReconcileSucceeded was renamed to ConditionTypeSynced.
 	LegacyConditionTypeReconcileSucceeded = "ReconcileSucceeded"

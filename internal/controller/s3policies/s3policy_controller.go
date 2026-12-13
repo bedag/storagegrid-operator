@@ -53,6 +53,13 @@ type policyReconcileContext struct {
 // +kubebuilder:rbac:groups=s3.bedag.ch,resources=s3policies/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
+// policyConditionRenames carries the condition types older operator versions set over to the
+// current ones, so the first reconcile after an upgrade derives phases and event gates from
+// the same state.
+var policyConditionRenames = []kube.ConditionRename{
+	{From: s3v1alpha1.LegacyConditionTypeReconcileSucceeded, To: s3v1alpha1.ConditionTypeSynced},
+}
+
 func (r *S3PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx).WithValues("s3policy", req.NamespacedName)
 	log.V(1).Info("Starting reconciliation")
@@ -74,8 +81,8 @@ func (r *S3PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	statusBase := rctx.Policy.DeepCopy()
 
-	// Drop condition types older operator versions set.
-	kube.RemoveConditions(&rctx.Policy.Status.Conditions, s3v1alpha1.LegacyConditionTypes...)
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&rctx.Policy.Status.Conditions, policyConditionRenames, s3v1alpha1.LegacyConditionTypes...)
 
 	err := r.doReconcile(ctx, rctx)
 	rctx.Policy.Status.ObservedGeneration = rctx.Policy.Generation

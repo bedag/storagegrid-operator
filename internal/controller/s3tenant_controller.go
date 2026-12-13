@@ -85,6 +85,15 @@ const (
 // +kubebuilder:rbac:groups=s3.bedag.ch,resources=s3tenantaccounts,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
+// tenantConditionRenames carries the condition types older operator versions set over to the
+// current ones, so the first reconcile after an upgrade derives phases and event gates from
+// the same state.
+// AccountReady becomes Bound; BackingResourceReady and Pending are recomputed into Bound.
+var tenantConditionRenames = []kube.ConditionRename{
+	{From: s3v1alpha1.LegacyConditionTypeReconcileSucceeded, To: s3v1alpha1.ConditionTypeSynced},
+	{From: s3v1alpha1.LegacyConditionTypeAccountReady, To: s3v1alpha1.ConditionTypeBound},
+}
+
 // Reconcile is part of the main kubernetes reconciliation loop which aims to.
 // move the current state of the cluster closer to the desired state.
 //
@@ -113,9 +122,8 @@ func (r *S3TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	statusBase := s3Tenant.DeepCopy()
 
-	// Drop condition types older operator versions set, so they do not linger next to
-	// the ones that replaced them.
-	kube.RemoveConditions(&s3Tenant.Status.Conditions, s3v1alpha1.LegacyConditionTypes...)
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&s3Tenant.Status.Conditions, tenantConditionRenames, s3v1alpha1.LegacyConditionTypes...)
 
 	err := r.doReconcile(ctx, rctx)
 
@@ -175,7 +183,7 @@ func (r *S3TenantReconciler) doReconcile(ctx context.Context, rctx *tenantReconc
 		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "AccountReferenceFailed", fmt.Sprintf("Failed to resolve the S3TenantAccount: %s", err.Error()))
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "AccountBindingPending", "Waiting for the S3TenantAccount to be provisioned and bound")
+		r.reportBindingPending(rctx, "AccountBindingPending", "Waiting for the S3TenantAccount to be provisioned and bound")
 		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "AccountBindingPending", "Waiting for the S3TenantAccount to be provisioned and bound")
 		return nil // requeue to ensure the account is created
 	}
@@ -193,7 +201,7 @@ func (r *S3TenantReconciler) doReconcile(ctx context.Context, rctx *tenantReconc
 	}
 	if rctx.DoRequeue {
 		pending := fmt.Sprintf("Waiting for S3TenantAccount %s to pick up the updated spec", rctx.Account.Name)
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "ConfigurationPending", pending)
+		r.reportBindingPending(rctx, "ConfigurationPending", pending)
 		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "ConfigurationPending", pending)
 		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionFalse, "ConfigurationPending", pending)
 		return nil // requeue to ensure the spec is updated
@@ -260,6 +268,18 @@ func (r *S3TenantReconciler) doReconcile(ctx context.Context, rctx *tenantReconc
 
 func (r *S3TenantReconciler) setCondition(s3Tenant *s3v1alpha1.S3Tenant, condType string, status metav1.ConditionStatus, reason string, message string) {
 	kube.SetCondition(&s3Tenant.Status.Conditions, s3Tenant.GetGeneration(), condType, status, reason, message)
+}
+
+// reportBindingPending marks the tenant as not bound while its account is being provisioned
+// or picks up a spec change. A Bound condition that is already False keeps its reason and
+// message: it still describes the account, and the AccountNotReady event is only emitted
+// when Bound enters that reason, so a hand-off in between must not reset it.
+func (r *S3TenantReconciler) reportBindingPending(rctx *tenantReconcileContext, reason, message string) {
+	if previous := rctx.previousBound; previous != nil && previous.Status == metav1.ConditionFalse {
+		reason, message = previous.Reason, previous.Message
+	}
+
+	r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, reason, message)
 }
 
 // reportConfigurationSynced reports whether the bound S3TenantAccount has applied the

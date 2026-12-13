@@ -40,12 +40,17 @@ and borrows from the big CNCF operators:
    Messages are sentences a user can act on and never say "requeuing".
 6. **Conditions that drive behaviour keep their names forever.** `Created`, `Bound`,
    `Retained`, `RetainThenDelete` and `DeletionTimestampReached` are read by the controllers
-   (creation, import and the account phase machine depend on them), and the reasons
-   `QuotaExceeded`, `GridClientInitFailed` and `StorageGridNotReady` gate events. Renaming
-   any of them changes behaviour for existing objects.
-7. **Renamed types are cleaned up.** Each controller removes
-   `s3v1alpha1.LegacyConditionTypes` from status at the start of a reconcile, so upgraded
-   objects do not show both the old and the new condition.
+   (creation, import and the account phase machine depend on them), and the code compares
+   the reasons `QuotaExceeded`, `GridClientInitFailed`, `StorageGridNotReady` and (on the
+   S3Tenant `Bound`) `AccountNotReady`. Renaming any of them changes behaviour for existing
+   objects.
+7. **Renamed types are migrated, not dropped.** At the start of a reconcile each controller
+   carries every legacy type over to its replacement when that is not set yet (keeping status,
+   reason, message, generation and transition time) and removes the legacy types
+   (`kube.MigrateConditions` with the controller's `...ConditionRenames` table). The first
+   reconcile after an upgrade therefore derives phases and event gates from the same state as
+   the previous version did; dropping them instead would, for example, flip a waiting bucket
+   from Pending to Failed.
 8. **Status is written once per reconcile, and only when it changed**, with
    `kube.PatchStatus`, which also keeps `lastTransitionTime` meaningful: it only moves when a
    condition's status really changed, not when a reconcile set it False and True again.
@@ -81,13 +86,14 @@ and borrows from the big CNCF operators:
 
 ### Replaced condition types
 
-| Old | New |
-|---|---|
-| `ReconcileSucceeded` | `Synced` |
-| `BackingResourceReady` | `StorageGridReady` (S3TenantAccount, S3TenantClass), `TenantReady` (S3Bucket, S3Access), `Bound` (S3Tenant) |
-| `AccountReady`, `Pending` (S3Tenant) | `Bound` |
-| `ConfigurationSynced` (S3Bucket) | `ObjectLockSynced` |
-| `Created` with reason `PolicyApplied`/`BucketPolicies*` (S3Bucket) | `PolicySynced` |
+| Old | New | On upgrade |
+|---|---|---|
+| `ReconcileSucceeded` | `Synced` | carried over |
+| `BackingResourceReady` | `StorageGridReady` (S3TenantAccount, S3TenantClass), `TenantReady` (S3Bucket, S3Access) | carried over |
+| `BackingResourceReady`, `Pending` (S3Tenant) | `Bound` | dropped, recomputed |
+| `AccountReady` (S3Tenant) | `Bound` | carried over |
+| `ConfigurationSynced` (S3Bucket) | `ObjectLockSynced` | carried over |
+| `Created` with reason `PolicyApplied`/`BucketPolicies*` (S3Bucket) | `PolicySynced` | `Created` reason reset to `BucketCreated` |
 
 ## S3Tenant vs. S3TenantAccount
 

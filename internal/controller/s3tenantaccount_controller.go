@@ -107,6 +107,14 @@ const (
 // For more details, check Reconcile and its Result here:.
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.19.0/pkg/reconcile
 
+// accountConditionRenames carries the condition types older operator versions set over to the
+// current ones, so the first reconcile after an upgrade derives phases and event gates from
+// the same state.
+var accountConditionRenames = []kube.ConditionRename{
+	{From: s3v1alpha1.LegacyConditionTypeReconcileSucceeded, To: s3v1alpha1.ConditionTypeSynced},
+	{From: s3v1alpha1.LegacyConditionTypeBackingResourceReady, To: s3v1alpha1.ConditionTypeStorageGridReady},
+}
+
 func (r *S3TenantAccountReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx)
 
@@ -132,9 +140,8 @@ func (r *S3TenantAccountReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 	statusBase := account.DeepCopy()
 
-	// Drop condition types older operator versions set, so they do not linger next to
-	// the ones that replaced them.
-	kube.RemoveConditions(&account.Status.Conditions, s3v1alpha1.LegacyConditionTypes...)
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&account.Status.Conditions, accountConditionRenames, s3v1alpha1.LegacyConditionTypes...)
 
 	err := r.doReconcile(ctx, rctx)
 

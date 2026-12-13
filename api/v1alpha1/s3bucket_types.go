@@ -172,7 +172,8 @@ type S3BucketStatus struct {
 	// +optional
 	ConnectionDetailsSecretRef *corev1.LocalObjectReference `json:"connectionDetailsSecretRef,omitempty"`
 
-	// Phase represents the current lifecycle phase of the bucket.
+	// Phase is a short summary of the bucket's life cycle, for kubectl output.
+	// Tools should rely on conditions instead.
 	// +kubebuilder:default="Pending"
 	Phase BucketPhase `json:"phase,omitempty"`
 
@@ -181,8 +182,14 @@ type S3BucketStatus struct {
 	// +optional
 	DrainStatus *BucketDrainStatus `json:"drainStatus,omitempty"`
 
-	// Track s3Bucket conditions.
-	// Conditions is an array of conditions.
+	// ObservedGeneration is the metadata.generation the controller last reconciled.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Conditions describe the current state of the bucket. Ready summarizes Synced, TenantReady and Created. ObjectLockSynced,
+	// LifecycleSynced, ConsistencySynced and PolicySynced report the individual bucket
+	// settings; Draining and Deleting report long-running operations.
+	// +optional
 	// +patchStrategy=merge
 	// +listType=map
 	// +listMapKey=type
@@ -348,13 +355,16 @@ type BucketDrainStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName={"s3bus","s3bu"}
-// +kubebuilder:printcolumn:name="Tenant",type="string",JSONPath=".spec.s3TenantRef.name",description="The tenant the bucket belongs to"
-// +kubebuilder:printcolumn:name="BucketName",type="string",JSONPath=".status.bucketName",description="The name of the bucket in the backned"
-// +kubebuilder:printcolumn:name="Region",type="string",JSONPath=".status.region",description="The region of the bucket"
-// +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".status.s3EndpointConfig.defaultAddress",description="S3 API endpoint address"
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the bucket is ready"
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the bucket is (not) ready"
 // +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase",description="Current lifecycle phase"
-// +kubebuilder:printcolumn:name="Objects",type="integer",JSONPath=".status.bucketUsage.objectCount",description="Number of objects in bucket"
-// +kubebuilder:printcolumn:JSONPath=`.metadata.creationTimestamp`,name=`AGE`,type=date
+// +kubebuilder:printcolumn:name="Tenant",type="string",JSONPath=".spec.s3TenantRef.name",description="The tenant the bucket belongs to"
+// +kubebuilder:printcolumn:name="BucketName",type="string",JSONPath=".status.bucketName",description="The name of the bucket on the backend"
+// +kubebuilder:printcolumn:name="Objects",type="integer",JSONPath=".status.bucketUsage.objectCount",description="Number of objects in the bucket"
+// +kubebuilder:printcolumn:name="Size",type="string",JSONPath=".status.bucketUsage.bytes",description="Bytes stored in the bucket",priority=1
+// +kubebuilder:printcolumn:name="Region",type="string",JSONPath=".status.region",description="The region of the bucket",priority=1
+// +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".status.s3EndpointConfig.url",description="S3 endpoint URL",priority=1
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 
 // S3Bucket is the Schema for the s3buckets API.
 type S3Bucket struct {

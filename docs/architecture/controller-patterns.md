@@ -203,13 +203,21 @@ func (r *S3TenantAccountReconciler) doReconcile(ctx context.Context, rctx *accou
 
 ### Condition Standardization
 
-Most controllers use the same condition types and follow consistent patterns:
+Every controller uses the same vocabulary, defined in
+[api/v1alpha1/condition_types.go](../../api/v1alpha1/condition_types.go) and documented in
+[Status and Conditions](./status-conditions.md):
 
-- `Ready`: True or false whether the resource is fully operational
-- `ReconcileSucceeded`: True or false based on last reconciliation
-- `BackingResourceReady`: Whether dependent resources are ready
-- `Created`: On `S3TenantAccount`, `S3Tenant` and `S3Bucket` indicates backend creation
-- `Pending`: Long-running operation in progress
+- `Ready`: summary, derived after `doReconcile` with `kube.SummarizeNotReady`; when False it
+  carries the reason and message of the conditions that block it
+- `Synced`: whether the last reconciliation applied the desired state without error (waits stay True)
+- `<Dependency>Ready` (`StorageGridReady`, `TenantReady`) or `Bound`: whether what the resource depends on is usable
+- `<Feature>Synced` (`LifecycleSynced`, `PolicySynced`, ...): per-feature drift state
+- `Deleting`: what a deletion is waiting for
+- `Created`: the backend object exists (gates creation and import - never rename it)
+
+At the start of `Reconcile`, right after `statusBase` is copied, each controller removes
+`s3v1alpha1.LegacyConditionTypes`; after deriving readiness it sets
+`status.observedGeneration`.
 
 ## Error Handling Strategy
 

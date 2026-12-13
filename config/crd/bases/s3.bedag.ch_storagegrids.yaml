@@ -18,16 +18,33 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - description: The current readiness state of the StorageGrid
-      jsonPath: .status.ready
+    - description: Whether the StorageGrid is ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
+      type: string
+    - description: Why the StorageGrid is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      type: string
+    - description: Number of tenants on the grid
+      jsonPath: .status.usage.tenantCount
+      name: Tenants
+      type: integer
+    - description: Whether S3 Object Lock is enabled grid-wide
+      jsonPath: .status.s3ObjectLockAvailable
+      name: ObjectLock
       type: boolean
     - description: Deletion policy by default for tenants
       jsonPath: .status.defaultTenantDeletionPolicy.policy
       name: DeletionPolicy
       type: string
+    - description: Management API endpoint
+      jsonPath: .spec.managementEndpoint
+      name: Endpoint
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
-      name: AGE
+      name: Age
       type: date
     name: v1alpha1
     schema:
@@ -314,9 +331,8 @@ spec:
             properties:
               conditions:
                 description: |-
-                  Track StorageGrid conditions.
-                  Track s3Tenant conditions.
-                  Conditions is an array of conditions.
+                  Conditions describe the current state of the grid. Ready summarizes Synced and Reachable; S3ObjectLockSupported reports
+                  the grid-wide S3 Object Lock capability.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -413,9 +429,15 @@ spec:
                     - message: retentionDuration must not exceed 30 days
                       rule: duration(self) <= duration('720h')
                 type: object
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation the controller
+                  last reconciled.
+                format: int64
+                type: integer
               ready:
                 default: false
-                description: Displays whether the StorageGrid is ready or not.
+                description: Ready mirrors the status of the Ready condition, which
+                  tools should prefer.
                 type: boolean
               regions:
                 description: list of available regions for tenants.

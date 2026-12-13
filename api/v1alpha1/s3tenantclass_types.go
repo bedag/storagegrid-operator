@@ -120,9 +120,12 @@ type S3TenantClassStatus struct {
 	// +optional
 	S3EndpointConfig *S3EndpointConfig `json:"s3EndpointConfig,omitempty"`
 
-	// Track S3TenantClass conditions.
-	// Track s3Tenant conditions.
-	// Conditions is an array of conditions.
+	// ObservedGeneration is the metadata.generation the controller last reconciled.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Conditions describe the current state of the class. Ready summarizes Synced and StorageGridReady.
+	// +optional
 	// +patchStrategy=merge
 	// +listType=map
 	// +listMapKey=type
@@ -134,11 +137,13 @@ type S3TenantClassStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:printcolumn:name="StorageGrid",type="string",JSONPath=".spec.storageGridRef.name",description="The StorageGrid this tenant account belongs to"
-// +kubebuilder:printcolumn:name="DisplayName",type="string",JSONPath=".status.displayName",description="Displayname within StorageGrid"
-// +kubebuilder:printcolumn:name="Default Address",type="string",JSONPath=".status.s3EndpointConfig.defaultAddress",description="Default S3 address"
-// +kubebuilder:printcolumn:name="Enforce",type="string",JSONPath=".spec.enforce",description="Where it will be enforced, so only tenants in this class can use the backing gateway"
-// +kubebuilder:printcolumn:JSONPath=`.metadata.creationTimestamp`,name=`AGE`,type=date
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the class is ready"
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the class is (not) ready"
+// +kubebuilder:printcolumn:name="StorageGrid",type="string",JSONPath=".spec.storageGridRef.name",description="The StorageGrid this class belongs to"
+// +kubebuilder:printcolumn:name="DisplayName",type="string",JSONPath=".status.displayName",description="Display name of the gateway endpoint in StorageGrid"
+// +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".status.s3EndpointConfig.url",description="S3 endpoint URL"
+// +kubebuilder:printcolumn:name="Enforce",type="boolean",JSONPath=".spec.enforce",description="Whether only tenants of this class may use the backing gateway",priority=1
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:resource:scope=Cluster,shortName={"s3class"}
 
 // S3TenantClass is the Schema for the s3tenantclasses API.

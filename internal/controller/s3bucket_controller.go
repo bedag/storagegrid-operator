@@ -118,10 +118,17 @@ func (r *S3BucketReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	// Perform the main reconciliation.
 	statusBase := rctx.Bucket.DeepCopy()
+
+	// Drop condition types older operator versions set. ConfigurationSynced was renamed to
+	// ObjectLockSynced on buckets (S3Tenant still uses it with its own meaning).
+	kube.RemoveConditions(&rctx.Bucket.Status.Conditions, s3v1alpha1.LegacyConditionTypes...)
+	kube.RemoveConditions(&rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeConfigurationSynced)
+
 	err := r.doReconcile(ctx, rctx)
 
 	// Use conditions to derive the readiness state.
 	r.deriveReadiness(ctx, rctx)
+	rctx.Bucket.Status.ObservedGeneration = rctx.Bucket.Generation
 
 	// update the annotations if they were updated.
 	// needs to be done before the status is updated because we lose the annotations otherwise.
@@ -189,8 +196,8 @@ func (r *S3BucketReconciler) doReconcile(ctx context.Context, rctx *bucketReconc
 			return r.finalizeWithoutTenant(ctx, rctx)
 		}
 		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhaseFailed
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "TenantNotFound", err.Error())
-		r.setCondition(rctx.Bucket, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse, "TenantNotFound", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "TenantNotFound", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse, "TenantNotFound", err.Error())
 		return err
 	}
 
@@ -201,8 +208,8 @@ func (r *S3BucketReconciler) doReconcile(ctx context.Context, rctx *bucketReconc
 	// Validate tenant readiness.
 	if err := r.reconcileTenantReadiness(ctx, rctx); err != nil {
 		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhasePending
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "TenantNotReady", err.Error())
-		r.setCondition(rctx.Bucket, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse, "TenantNotReady", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "TenantNotReady", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse, "TenantNotReady", err.Error())
 		r.emitEvent(rctx, corev1.EventTypeNormal, EventBucketTenantNotReady,
 			fmt.Sprintf("Waiting for S3Tenant %s to become ready (current phase: %s)", rctx.S3Tenant.Name, rctx.S3Tenant.Status.Phase))
 		return err
@@ -211,19 +218,19 @@ func (r *S3BucketReconciler) doReconcile(ctx context.Context, rctx *bucketReconc
 	// Initialize tenant client.
 	if err := r.reconcileTenantClient(ctx, rctx); err != nil {
 		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhaseFailed
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "TenantClientInitFailed", err.Error())
-		r.setCondition(rctx.Bucket, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse, "TenantClientInitFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "TenantClientInitFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse, "TenantClientInitFailed", err.Error())
 		return err
 	}
-	r.setCondition(rctx.Bucket, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionTrue, "TenantReady", "Tenant is ready for bucket operations")
+	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionTrue, "TenantReady", "The S3Tenant is ready for bucket operations")
 
 	// Handle finalizer and deletion.
 	if err := r.reconcileFinalizerAndDelete(ctx, rctx); err != nil {
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "FinalizerError", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "FinalizerFailed", err.Error())
 		return err
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "ReconcileSucceeded", "Finalizer reconciled, requeuing")
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Finalizer updated")
 		return nil
 	}
 	if rctx.RequeAfter.Duration > 0 {
@@ -246,7 +253,7 @@ func (r *S3BucketReconciler) doReconcile(ctx context.Context, rctx *bucketReconc
 			if bucketToImport := rctx.Bucket.Annotations[s3v1alpha1.AnnotationImportBucket]; bucketToImport != "" {
 				// Reconcile import
 				if err := r.reconcileImport(ctx, rctx, bucketToImport); err != nil {
-					r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketImportFailed", err.Error())
+					r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "ImportFailed", err.Error())
 					return err
 				}
 
@@ -257,7 +264,7 @@ func (r *S3BucketReconciler) doReconcile(ctx context.Context, rctx *bucketReconc
 
 		// Reconcile bucket creation.
 		if err := r.reconcileBucketCreation(ctx, rctx); err != nil {
-			r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketCreationFailed", err.Error())
+			r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "CreateFailed", err.Error())
 			return err
 		}
 
@@ -266,76 +273,84 @@ func (r *S3BucketReconciler) doReconcile(ctx context.Context, rctx *bucketReconc
 
 	// Create admin user and group for bucket.
 	if err := r.reconcileBucketAdmin(ctx, rctx); err != nil {
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketAdminReconcileFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "BucketAdminFailed", err.Error())
 		return err
 	}
 
 	// Create S3 credentials for user.
 	if err := r.reconcileBucketS3Credentials(ctx, rctx); err != nil {
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketS3CredentialsReconcileFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "S3CredentialsFailed", err.Error())
 		return err
 	}
 
 	// Reconcile bucket usage.
 	if err := r.reconcileBucketUsage(ctx, rctx); err != nil {
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketUsageReconcileFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "UsageFailed", err.Error())
 		// Don't fail reconciliation for usage errors, just log.
 	}
 
 	// Reconcile bucket drain operations (requires bucket usage to be up-to-date).
 	if err := r.reconcileDrain(ctx, rctx); err != nil {
 		log.Error(err, "Failed to reconcile bucket drain")
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketDrainReconcileFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "DrainFailed", err.Error())
 		// Return error to ensure drain issues are addressed.
 		return err
 	}
 
 	if err := r.initS3ClientAsBucketAdmin(ctx, rctx); err != nil {
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "S3ClientInitFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "S3ClientInitFailed", err.Error())
 		return err
 	}
 
 	// make sure ownership tags are present.
 	if err := r.reconcileOwnershipTags(ctx, rctx); err != nil {
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketOwnershipTaggingFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "OwnershipTaggingFailed", err.Error())
 		return err
 	}
 
 	// Reconcile bucket object-lock drift. Sends spec verbatim; StorageGRID rejects invalid transitions.
 	if err := r.reconcileBucketObjectLock(ctx, rctx); err != nil {
 		log.Error(err, "Failed to reconcile bucket object lock")
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketObjectLockReconcileFailed", err.Error())
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionFalse, "BucketObjectLockReconcileFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "ObjectLockFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeObjectLockSynced, metav1.ConditionFalse, "ObjectLockFailed", err.Error())
 		// Don't return error; continue with other reconciliation so policy and credentials can still progress.
 	}
 
 	// Reconcile bucket consistency drift.
 	if err := r.reconcileBucketConsistency(ctx, rctx); err != nil {
 		log.Error(err, "Failed to reconcile bucket consistency")
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketConsistencyReconcileFailed", err.Error())
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeConsistencySynced, metav1.ConditionFalse, "BucketConsistencyReconcileFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "ConsistencyFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeConsistencySynced, metav1.ConditionFalse, "ConsistencyFailed", err.Error())
 		// Don't return error; continue so other reconcilers can still progress.
 	}
 
 	// Reconcile bucket policy.
-	if err := r.reconcileBucketPolicy(ctx, rctx); err != nil {
-		log.Error(err, "Failed to reconcile bucket policy")
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketPolicyReconcileFailed", err.Error())
+	policyErr := r.reconcileBucketPolicy(ctx, rctx)
+	if policyErr != nil {
+		log.Error(policyErr, "Failed to reconcile bucket policy")
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "BucketPolicyFailed", policyErr.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypePolicySynced, metav1.ConditionFalse, "BucketPolicyFailed", policyErr.Error())
 		// Don't return error, continue with other reconciliation.
 	}
 
 	// Reconcile structured bucket policies (spec.bucketPolicies).
-	if err := r.reconcileBucketPolicies(ctx, rctx); err != nil {
-		log.Error(err, "Failed to reconcile structured bucket policies")
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketPoliciesReconcileFailed", err.Error())
+	policiesErr := r.reconcileBucketPolicies(ctx, rctx)
+	if policiesErr != nil {
+		log.Error(policiesErr, "Failed to reconcile structured bucket policies")
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "BucketPoliciesFailed", policiesErr.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypePolicySynced, metav1.ConditionFalse, "BucketPoliciesFailed", policiesErr.Error())
 		// Don't return error, continue with other reconciliation.
+	}
+	if policyErr == nil && policiesErr == nil && !kube.IsConditionMet(rctx.Bucket.Status.Conditions, rctx.Bucket.GetGeneration(),
+		kube.ReadinessCheck{Type: s3v1alpha1.ConditionTypePolicySynced}) {
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypePolicySynced, metav1.ConditionTrue, "PolicyInSync", "Bucket policy matches the spec")
 	}
 
 	// Reconcile bucket lifecycle management.
 	if err := r.reconcileBucketLifecycle(ctx, rctx); err != nil {
 		log.Error(err, "Failed to reconcile bucket lifecycle")
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketLifecycleReconcileFailed", err.Error())
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeLifecycleSynced, metav1.ConditionFalse, "BucketLifecycleReconcileFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "LifecycleFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeLifecycleSynced, metav1.ConditionFalse, "LifecycleFailed", err.Error())
 		// Don't return error; continue so other reconcilers can still progress.
 	}
 
@@ -343,11 +358,11 @@ func (r *S3BucketReconciler) doReconcile(ctx context.Context, rctx *bucketReconc
 	// surfaced via condition + event but does not block the rest of reconciliation.
 	if err := r.reconcileBucketConnectionDetails(ctx, rctx); err != nil {
 		log.Error(err, "Failed to reconcile bucket connection details")
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "ConnectionDetailsReconcileFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "ConnectionDetailsFailed", err.Error())
 	}
 
 	// Reconciliation completed successfully.
-	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "ReconcileSucceeded", "Reconciliation completed successfully")
+	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Reconciliation succeeded")
 
 	return nil
 }
@@ -514,11 +529,11 @@ func (r *S3BucketReconciler) reconcileBucketCreation(ctx context.Context, rctx *
 
 			// Mark reconciliation as succeeded so deriveReadiness keeps phase as Pending (not Failed).
 			// The ConditionTypeCreated=False with reason BucketNameConflict provides the actionable info.
-			r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "ReconcileSucceeded", "Bucket name conflict, waiting for user action")
+			r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "BucketNameConflict", "Waiting for a different spec.bucketName")
 			return nil
 		}
 
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeCreated, metav1.ConditionFalse, "BucketCreateReconcileFailed", err.Error())
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeCreated, metav1.ConditionFalse, "CreateFailed", err.Error())
 		r.emitEvent(rctx, corev1.EventTypeWarning, EventBucketCreateFailed,
 			fmt.Sprintf("Failed to create bucket: %v", err))
 		return fmt.Errorf("failed to create bucket: %w", err)
@@ -552,7 +567,7 @@ func (r *S3BucketReconciler) reconcileBucketObjectLock(ctx context.Context, rctx
 
 	if grid.ObjectLockSettingsEqual(current, desired) {
 		log.V(1).Info("Bucket object lock already in sync")
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionTrue, "ObjectLockInSync", "Bucket S3 Object Lock configuration matches spec")
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeObjectLockSynced, metav1.ConditionTrue, "ObjectLockInSync", "Bucket S3 Object Lock configuration matches spec")
 		return nil
 	}
 
@@ -1091,7 +1106,7 @@ func (r *S3BucketReconciler) reconcileBucketPolicyApply(ctx context.Context, rct
 		}
 
 		rctx.Bucket.Status.LastAppliedPolicy = rctx.Bucket.Spec.BucketPolicyJson
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeCreated, metav1.ConditionTrue, "PolicyApplied", "Bucket policy applied successfully")
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypePolicySynced, metav1.ConditionTrue, "PolicyApplied", "Bucket policy applied")
 		r.emitEvent(rctx, corev1.EventTypeNormal, EventBucketPolicyApplied,
 			"Successfully applied bucket policy")
 		log.V(1).Info("Bucket policy applied successfully")
@@ -1116,7 +1131,7 @@ func (r *S3BucketReconciler) reconcileBucketPolicyRemove(ctx context.Context, rc
 		}
 
 		rctx.Bucket.Status.LastAppliedPolicy = ""
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeCreated, metav1.ConditionTrue, "PolicyDeleted", "Bucket policy removed successfully")
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypePolicySynced, metav1.ConditionTrue, "PolicyDeleted", "Bucket policy removed")
 		r.emitEvent(rctx, corev1.EventTypeNormal, EventBucketPolicyRemoved,
 			"Successfully removed bucket policy")
 		log.V(1).Info("Bucket policy removed successfully")
@@ -1189,7 +1204,7 @@ func (r *S3BucketReconciler) reconcileBucketPoliciesApply(ctx context.Context, r
 	}
 
 	rctx.Bucket.Status.LastAppliedBucketPolicies = desiredFingerprint
-	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeCreated, metav1.ConditionTrue, "BucketPoliciesApplied", "Structured bucket policy applied successfully")
+	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypePolicySynced, metav1.ConditionTrue, "PolicyApplied", "Bucket policy from spec.bucketPolicies applied")
 	r.emitEvent(rctx, corev1.EventTypeNormal, EventBucketPolicyApplied,
 		fmt.Sprintf("Successfully applied structured bucket policy (%d statements)", len(allStatements)))
 	log.V(1).Info("Structured bucket policy applied successfully")
@@ -1211,7 +1226,7 @@ func (r *S3BucketReconciler) reconcileBucketPoliciesRemove(ctx context.Context, 
 	}
 
 	rctx.Bucket.Status.LastAppliedBucketPolicies = ""
-	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeCreated, metav1.ConditionTrue, "BucketPoliciesRemoved", "Structured bucket policy removed successfully")
+	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypePolicySynced, metav1.ConditionTrue, "PolicyDeleted", "Bucket policy from spec.bucketPolicies removed")
 	r.emitEvent(rctx, corev1.EventTypeNormal, EventBucketPolicyRemoved,
 		"Successfully removed structured bucket policy")
 	log.V(1).Info("Structured bucket policy removed successfully")
@@ -1541,6 +1556,9 @@ func (r *S3BucketReconciler) reconcileBucketConnectionDetailsApply(ctx context.C
 		return fmt.Errorf("failed to reconcile connection details secret: %w", err)
 	}
 
+	// The Secret is ours (again): clear a conflict reported earlier.
+	meta.RemoveStatusCondition(&rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeOwnershipConflict)
+
 	// Rename: drop the old owned Secret only after the new one is durably written. We
 	// only ever delete Secrets we own, so foreign Secrets are left alone.
 	if renamed {
@@ -1562,6 +1580,9 @@ func (r *S3BucketReconciler) reconcileBucketConnectionDetailsApply(ctx context.C
 
 func (r *S3BucketReconciler) reconcileBucketConnectionDetailsRemove(ctx context.Context, rctx *bucketReconcileContext) error {
 	log := log.FromContext(ctx).WithValues("function", "reconcileBucketConnectionDetailsRemove")
+
+	// Projection is disabled, so a conflict over the Secret no longer applies.
+	meta.RemoveStatusCondition(&rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeOwnershipConflict)
 
 	// Fast path: nothing to remove if we never wrote one.
 	if rctx.Bucket.Status.ConnectionDetailsSecretRef == nil {
@@ -1682,7 +1703,7 @@ func (r *S3BucketReconciler) finalize(ctx context.Context, rctx *bucketReconcile
 }
 
 // waitForDeletion records that deletion is blocked on a precondition and schedules a bounded
-// requeue. It deliberately leaves ConditionTypeReconcileSucceeded true: waiting for a bucket to
+// requeue. It deliberately leaves ConditionTypeSynced true: waiting for a bucket to
 // empty is expected progress, not a reconciliation failure.
 //
 // The event is emitted only when the reason changes, per the state-change emission convention in
@@ -1704,7 +1725,7 @@ func (r *S3BucketReconciler) waitForDeletion(ctx context.Context, rctx *bucketRe
 	}
 
 	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeDeleting, metav1.ConditionTrue, reason, message)
-	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, reason, message)
+	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, reason, message)
 	rctx.RequeAfter = metav1.Duration{Duration: interval}
 }
 
@@ -1721,7 +1742,7 @@ func (r *S3BucketReconciler) finalizeWithoutTenant(ctx context.Context, rctx *bu
 		fmt.Sprintf("S3Tenant %s not found during bucket deletion. Backend cleanup skipped — manual StorageGrid cleanup may be required for bucket %s",
 			rctx.Bucket.Spec.S3TenantRef.Name, rctx.Bucket.Status.BucketName))
 
-	r.setCondition(rctx.Bucket, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse,
+	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse,
 		"TenantGone", "S3Tenant no longer exists, backend cleanup skipped")
 
 	// Remove finalizer to allow the bucket CR to be garbage collected.
@@ -2033,82 +2054,33 @@ func (r *S3BucketReconciler) setCondition(bucket *s3v1alpha1.S3Bucket, condType 
 	meta.SetStatusCondition(&bucket.Status.Conditions, condition)
 }
 
+// bucketReadinessChecks are the conditions that must all be True for an S3Bucket to be Ready.
+// Created records a fact rather than the outcome of the latest reconcile, so an older
+// generation still counts.
+var bucketReadinessChecks = []kube.ReadinessCheck{
+	{Type: s3v1alpha1.ConditionTypeSynced},
+	{Type: s3v1alpha1.ConditionTypeTenantReady},
+	{Type: s3v1alpha1.ConditionTypeCreated, AllowStale: true},
+}
+
 // deriveReadiness uses conditions to derive the overall readiness state and phase of the bucket.
 // This method should be called after doReconcile to properly set the Ready condition and phase.
 func (r *S3BucketReconciler) deriveReadiness(ctx context.Context, rctx *bucketReconcileContext) {
 	log := log.FromContext(ctx).WithValues("function", "deriveReadiness")
 
-	// Track condition states for readiness derivation.
-	reconciliation := false
-	backendReady := false
-	created := false
-
-	// Message that will show on the ready condition.
-	message := ""
-
-	// Check reconciliation condition.
-	reconcileCondition := meta.FindStatusCondition(rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeReconcileSucceeded)
-	if reconcileCondition != nil {
-		if reconcileCondition.ObservedGeneration == rctx.Bucket.GetGeneration() {
-			if reconcileCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Reconciliation succeeded")
-				message += "Reconciliation succeeded"
-				reconciliation = true
-			} else {
-				log.V(1).Info("Reconciliation failed", "reason", reconcileCondition.Reason)
-				message += fmt.Sprintf("Reconciliation failed: %s", reconcileCondition.Reason)
-			}
-		} else {
-			log.V(1).Info("Reconciliation condition is not from the current generation")
-			message += "Reconciliation condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Reconciliation condition not found")
-		message += "Reconciliation condition not found"
-	}
-
-	// Check backing resource (tenant) ready condition.
-	backendCondition := meta.FindStatusCondition(rctx.Bucket.Status.Conditions, s3v1alpha1.ContitionTypeBackingResourceReady)
-	if backendCondition != nil {
-		if backendCondition.ObservedGeneration == rctx.Bucket.GetGeneration() {
-			if backendCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Backing resource (tenant) is ready")
-				message += ", Tenant is ready"
-				backendReady = true
-			} else {
-				log.V(1).Info("Backing resource (tenant) is not ready")
-				message += ", Tenant is not ready"
-			}
-		} else {
-			log.V(1).Info("Backing resource condition is not from the current generation")
-			message += ", Tenant condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Backing resource condition not found")
-		message += ", Tenant condition not found"
-	}
-
-	// Check created condition.
-	createdCondition := meta.FindStatusCondition(rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeCreated)
-	if createdCondition != nil {
-		if createdCondition.Status == metav1.ConditionTrue {
-			log.V(1).Info("Bucket has been created")
-			message += ", Bucket created"
-			created = true
-		} else {
-			log.V(1).Info("Bucket has not been created yet")
-			message += ", Bucket not yet created"
-		}
-	} else {
-		log.V(1).Info("Created condition not found")
-		message += ", Bucket creation pending"
-	}
+	conditions := rctx.Bucket.Status.Conditions
+	generation := rctx.Bucket.GetGeneration()
+	reason, message := kube.SummarizeNotReady(conditions, generation, bucketReadinessChecks...)
 
 	// Determine phase and ready condition based on condition states.
 	// Special case: Draining and Deleting phases take precedence.
 	if rctx.Bucket.Status.Phase == s3v1alpha1.BucketPhaseDraining {
 		log.V(1).Info("Bucket is draining, maintaining Draining phase")
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "BucketDraining", message+", Bucket is draining")
+		drainMessage := "Bucket is being drained"
+		if draining := meta.FindStatusCondition(conditions, s3v1alpha1.ConditionTypeDraining); draining != nil && draining.Message != "" {
+			drainMessage = draining.Message
+		}
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "BucketDraining", drainMessage)
 		return
 	}
 
@@ -2118,35 +2090,33 @@ func (r *S3BucketReconciler) deriveReadiness(ctx context.Context, rctx *bucketRe
 
 		// Surface why the deletion has not completed rather than a generic message, so a
 		// bucket blocked on objects is distinguishable from one that is draining.
-		reason := "Deleting"
-		deletingMessage := message + ", Bucket is being deleted"
-		if deleting := meta.FindStatusCondition(rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeDeleting); deleting != nil {
-			reason = deleting.Reason
-			deletingMessage = deleting.Message
+		deletingReason, deletingMessage := s3v1alpha1.ReasonDeleting, "Bucket is being deleted"
+		if deleting := meta.FindStatusCondition(conditions, s3v1alpha1.ConditionTypeDeleting); deleting != nil {
+			deletingReason, deletingMessage = deleting.Reason, deleting.Message
 		}
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, reason, deletingMessage)
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, deletingReason, deletingMessage)
 
 		return
 	}
 
 	// Derive readiness based on conditions.
-	if reconciliation && backendReady && created {
+	if reason == "" {
 		log.V(1).Info("Bucket is ready")
 		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhaseReady
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, "BucketReady", message)
-	} else if !reconciliation {
-		log.V(1).Info("Bucket reconciliation failed")
-		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhaseFailed
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "BucketReconcileFailed", message)
-	} else if !backendReady {
-		log.V(1).Info("Bucket tenant not ready, bucket is pending")
-		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhasePending
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "TenantNotReady", message)
-	} else if !created {
-		log.V(1).Info("Bucket not yet created, bucket is pending")
-		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhasePending
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "BucketNotCreated", message)
+		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "Bucket is created and ready to use")
+		return
 	}
+
+	log.V(1).Info("Bucket is not ready", "reason", reason, "message", message)
+	switch {
+	case !kube.IsConditionMet(conditions, generation, bucketReadinessChecks[0]):
+		// Reconciliation failed.
+		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhaseFailed
+	default:
+		// Waiting for the tenant or for the bucket to be created.
+		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhasePending
+	}
+	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, reason, message)
 }
 
 // bucket name needs to be unique across the entire storagegrid.

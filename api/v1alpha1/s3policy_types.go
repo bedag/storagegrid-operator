@@ -31,8 +31,12 @@ type S3PolicySpec struct {
 
 // S3PolicyStatus defines the observed state of S3Policy.
 type S3PolicyStatus struct {
-	// Track s3Tenant conditions.
-	// Conditions is an array of conditions.
+	// ObservedGeneration is the metadata.generation the controller last reconciled.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Conditions describe the current state of the policy. Ready summarizes Synced and whether the policy rendered.
+	// +optional
 	// +patchStrategy=merge
 	// +listType=map
 	// +listMapKey=type
@@ -45,9 +49,10 @@ type S3PolicyStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName={"s3pols","s3pol"}
-// +kubebuilder:printcolumn:JSONPath=`.metadata.creationTimestamp`,name=`AGE`,type=date
-// +kubebuilder:printcolumn:name="Ready",type="boolean",JSONPath=".status.ready",description="Whether the policy has been successfully rendered"
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the policy has been successfully rendered"
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the policy is (not) ready"
 // +kubebuilder:printcolumn:name="Version",type="string",JSONPath=".spec.version",description="Policy version"
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 
 // S3Policy is the Schema for the s3policies API.
 type S3Policy struct {

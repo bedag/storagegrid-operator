@@ -107,8 +107,13 @@ const (
 
 // S3AccessStatus defines the observed state of S3Access.
 type S3AccessStatus struct {
-	// Track s3Access conditions.
-	// Conditions is an array of conditions.
+	// ObservedGeneration is the metadata.generation the controller last reconciled.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Conditions describe the current state of the access. Ready summarizes Synced and TenantReady; OwnershipConflict is set when
+	// the connection-details Secret belongs to someone else.
+	// +optional
 	// +patchStrategy=merge
 	// +listType=map
 	// +listMapKey=type
@@ -136,17 +141,21 @@ type S3AccessStatus struct {
 	// +optional
 	PolicyDocument string `json:"policyDocument,omitempty"`
 
-	// Phase represents the current lifecycle phase of the S3Access.
+	// Phase is a short summary of the access's life cycle, for kubectl output.
+	// Tools should rely on conditions instead.
 	// +kubebuilder:default="Pending"
 	Phase S3AccessPhase `json:"phase,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the access is ready"
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the access is (not) ready"
+// +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase",description="Current lifecycle phase"
 // +kubebuilder:printcolumn:name="Bucket",type="string",JSONPath=".spec.s3BucketRef.name",description="The bucket this access belongs to"
 // +kubebuilder:printcolumn:name="ConnectionDetails",type="string",JSONPath=".status.connectionDetailsSecretRef.name",description="Name of the user-facing connection-details secret"
-// +kubebuilder:printcolumn:name="Status",type="string",JSONPath=".status.phase",description="Current lifecycle phase"
-// +kubebuilder:printcolumn:JSONPath=`.metadata.creationTimestamp`,name=`AGE`,type=date
+// +kubebuilder:printcolumn:name="AccessKeyID",type="string",JSONPath=".status.accessKeyId",description="S3 access key ID",priority=1
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 
 // S3Access is the Schema for the s3accesses API.
 type S3Access struct {

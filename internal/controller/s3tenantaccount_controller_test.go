@@ -168,7 +168,7 @@ var _ = Describe("S3TenantAccount unbinding from a deleted S3Tenant", func() {
 			RetentionDuration: &metav1.Duration{Duration: 168 * time.Hour},
 		}
 		for _, t := range []string{
-			s3v1alpha1.ConditionTypeReconcileSucceeded, s3v1alpha1.ContitionTypeBackingResourceReady,
+			s3v1alpha1.ConditionTypeSynced, s3v1alpha1.ConditionTypeStorageGridReady,
 			s3v1alpha1.ConditionTypeQuotaSufficient, s3v1alpha1.ConditionTypeBound,
 		} {
 			meta.SetStatusCondition(&account.Status.Conditions, metav1.Condition{

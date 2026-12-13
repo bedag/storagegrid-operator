@@ -98,10 +98,15 @@ func (r *S3AccessReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	log.V(1).Info("Successfully fetched S3Access", "name", rctx.S3Access.Name)
 
 	statusBase := rctx.S3Access.DeepCopy()
+
+	// Drop condition types older operator versions set.
+	kube.RemoveConditions(&rctx.S3Access.Status.Conditions, s3v1alpha1.LegacyConditionTypes...)
+
 	err := r.doReconcile(ctx, rctx)
 
 	// use conditions to derive the readiness state.
 	r.deriveReadiness(ctx, rctx)
+	rctx.S3Access.Status.ObservedGeneration = rctx.S3Access.Generation
 
 	// update the annotations if they were updated.
 	// needs to be done before the status is updated because we lose the annotations otherwise.
@@ -140,64 +145,64 @@ func (r *S3AccessReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 func (r *S3AccessReconciler) doReconcile(ctx context.Context, rctx *s3AccessReconcileContext) error {
 	// Resolve bucket and tenant references.
 	if err := r.reconcileBucketReference(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BucketReferenceError", fmt.Sprintf("Failed to reconcile bucket reference: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "BucketReferenceFailed", fmt.Sprintf("Failed to resolve the referenced S3Bucket: %v", err))
 		return err
 	}
 
 	// Reconcile secret references early (set default name in status, handle renames).
 	if err := r.reconcileSecretRefs(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "SecretReferenceError", fmt.Sprintf("Failed to reconcile secret reference: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "SecretReferenceFailed", fmt.Sprintf("Failed to resolve the credentials secret: %v", err))
 		return err
 	}
 
 	// Initialize tenant client (needed before finalize for potential backend cleanup).
 	if err := r.reconcileTenantClient(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "BackendConnectionFailed", err.Error())
-		r.setCondition(rctx.S3Access, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse, "BackendConnectionFailed", fmt.Sprintf("Failed to establish connection to the backend: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "TenantNotReady", err.Error())
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse, "TenantNotReady", fmt.Sprintf("The bucket's S3Tenant cannot serve requests: %v", err))
 		return err
 	}
-	r.setCondition(rctx.S3Access, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionTrue, "BackendConnectionReady", "Connection to the backend established")
+	r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionTrue, "TenantReady", "The bucket's S3Tenant is ready")
 
 	// Handle finalizer and deletion
 	if err := r.reconcileFinalizerAndDelete(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "FinalizerError", fmt.Sprintf("Failed to reconcile delete or finalizer: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "FinalizerFailed", fmt.Sprintf("Failed to finalize: %v", err))
 		return err
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "FinalizerReconcileSucceeded", "Finalizer and deletion timestamp reconciled successfully, requeuing")
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Finalizer updated")
 		return nil
 	}
 
 	// Reconcile policy references.
 	if err := r.reconcilePolicies(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "PolicyReferenceError", fmt.Sprintf("Failed to reconcile policy references: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "PolicyReferenceFailed", fmt.Sprintf("Failed to resolve the referenced policies: %v", err))
 		return err
 	}
 
 	// Render combined policy document from referenced policies.
 	if err := r.renderPolicyDocument(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "PolicyDocumentRenderError", fmt.Sprintf("Failed to render policy document: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "PolicyRenderFailed", fmt.Sprintf("Failed to render the policy document: %v", err))
 		r.Recorder.Eventf(rctx.S3Access, corev1.EventTypeWarning, "PolicyRenderFailed", "Failed to render policy document: %v", err)
 		return err
 	}
 
 	// Apply subpath restrictions to object-scoped policy statements.
 	if err := r.reconcileSubPaths(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "SubPathError", fmt.Sprintf("Failed to reconcile subpaths: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "SubPathFailed", fmt.Sprintf("Failed to apply the subpath restrictions: %v", err))
 		return err
 	}
 
 	// Create user and group if they don't exist.
 	// We run this everytime to ensure that the user get recreated, if it was deleted manually from the backend.
 	if err := r.reconcileUserAndAccessKeys(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "UserAndAccessKeyError", fmt.Sprintf("Failed to reconcile user and access keys: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "UserFailed", fmt.Sprintf("Failed to reconcile the S3 user and access keys: %v", err))
 		return err
 	}
 
 	// Only apply policy to backend if the desired document changed.
 	if rctx.DesiredPolicyDocument != rctx.S3Access.Status.PolicyDocument {
 		if err := r.applyPolicyToUser(ctx, rctx); err != nil {
-			r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "ApplyPolicyError", fmt.Sprintf("Failed to apply policy to user: %v", err))
+			r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "PolicyApplyFailed", fmt.Sprintf("Failed to apply the policy to the S3 user: %v", err))
 			r.Recorder.Eventf(rctx.S3Access, corev1.EventTypeWarning, "PolicyApplyFailed", "Failed to apply policy to user: %v", err)
 			return err
 		}
@@ -209,18 +214,18 @@ func (r *S3AccessReconciler) doReconcile(ctx context.Context, rctx *s3AccessReco
 
 	// Reconcile credentials secret (raw keypair, the operator's source of truth).
 	if err := r.reconcileSecret(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "SecretReconcileError", fmt.Sprintf("Failed to reconcile secret: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "SecretFailed", fmt.Sprintf("Failed to reconcile the credentials secret: %v", err))
 		return err
 	}
 
 	// Reconcile the operator-synthesized connection-details Secret. This is a user-facing
 	// projection of the credentials secret + bucket info; non-fatal on failure.
 	if err := r.reconcileConnectionDetails(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "ConnectionDetailsReconcileFailed", err.Error())
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "ConnectionDetailsFailed", err.Error())
 	}
 
 	// Reconciliation completed successfully.
-	r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "ReconcileSucceeded", "Reconciliation completed successfully")
+	r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Reconciliation succeeded")
 
 	return nil
 }
@@ -691,69 +696,30 @@ func (r *S3AccessReconciler) moveSecret(ctx context.Context, rctx *s3AccessRecon
 func (r *S3AccessReconciler) deriveReadiness(ctx context.Context, rctx *s3AccessReconcileContext) {
 	log := log.FromContext(ctx).WithValues("function", "deriveReadiness")
 
-	// Track condition states for readiness derivation.
-	reconciliation := false
-	backendReady := false
+	conditions := rctx.S3Access.Status.Conditions
+	generation := rctx.S3Access.GetGeneration()
+	synced := kube.IsConditionMet(conditions, generation, kube.ReadinessCheck{Type: s3v1alpha1.ConditionTypeSynced})
+	tenantReady := kube.IsConditionMet(conditions, generation, kube.ReadinessCheck{Type: s3v1alpha1.ConditionTypeTenantReady})
 
-	// Message that will show on the ready condition.
-	message := ""
-
-	// Check reconciliation condition.
-	reconcileCondition := meta.FindStatusCondition(rctx.S3Access.Status.Conditions, s3v1alpha1.ConditionTypeReconcileSucceeded)
-	if reconcileCondition != nil {
-		if reconcileCondition.ObservedGeneration == rctx.S3Access.GetGeneration() {
-			if reconcileCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Reconciliation succeeded")
-				message += "Reconciliation succeeded"
-				reconciliation = true
-			} else {
-				log.V(1).Info("Reconciliation failed", "reason", reconcileCondition.Reason)
-				message += fmt.Sprintf("Reconciliation failed: %s", reconcileCondition.Reason)
-			}
-		} else {
-			log.V(1).Info("Reconciliation condition is not from the current generation")
-			message += "Reconciliation condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Reconciliation condition not found")
-		message += "Reconciliation condition not found"
-	}
-
-	// Check backing resource (backend connection) ready condition.
-	backendCondition := meta.FindStatusCondition(rctx.S3Access.Status.Conditions, s3v1alpha1.ContitionTypeBackingResourceReady)
-	if backendCondition != nil {
-		if backendCondition.ObservedGeneration == rctx.S3Access.GetGeneration() {
-			if backendCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Backend connection is ready")
-				message += ", Backend connection established"
-				backendReady = true
-			} else {
-				log.V(1).Info("Backend connection is not ready")
-				message += ", Backend connection not established"
-			}
-		} else {
-			log.V(1).Info("Backend condition is not from the current generation")
-			message += ", Backend condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Backend condition not found")
-		message += ", Backend connection pending"
-	}
-
-	// Derive readiness based on conditions.
-	if reconciliation && backendReady {
+	if synced && tenantReady {
 		log.V(1).Info("S3Access is ready")
 		rctx.S3Access.Status.Phase = s3v1alpha1.S3AccessPhaseReady
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, "S3AccessReady", message)
-	} else if !reconciliation {
-		log.V(1).Info("S3Access reconciliation failed")
-		rctx.S3Access.Status.Phase = s3v1alpha1.S3AccessPhaseFailed
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "ReconcileFailed", message)
-	} else if !backendReady {
-		log.V(1).Info("S3Access backend not ready, access is pending")
-		rctx.S3Access.Status.Phase = s3v1alpha1.S3AccessPhasePending
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "BackendNotReady", message)
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "S3 user and credentials are ready")
+
+		return
 	}
+
+	reason, message := kube.SummarizeNotReady(conditions, generation,
+		kube.ReadinessCheck{Type: s3v1alpha1.ConditionTypeSynced},
+		kube.ReadinessCheck{Type: s3v1alpha1.ConditionTypeTenantReady})
+	log.V(1).Info("S3Access is not ready", "reason", reason, "message", message)
+
+	if !synced {
+		rctx.S3Access.Status.Phase = s3v1alpha1.S3AccessPhaseFailed
+	} else {
+		rctx.S3Access.Status.Phase = s3v1alpha1.S3AccessPhasePending
+	}
+	r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, reason, message)
 }
 
 // findS3AccessesForS3Policy returns reconcile requests for all S3Accesses
@@ -901,6 +867,9 @@ func (r *S3AccessReconciler) reconcileConnectionDetailsApply(ctx context.Context
 		return fmt.Errorf("failed to reconcile connection details secret: %w", err)
 	}
 
+	// The Secret is ours (again): clear a conflict reported earlier.
+	meta.RemoveStatusCondition(&rctx.S3Access.Status.Conditions, s3v1alpha1.ConditionTypeOwnershipConflict)
+
 	// Rename: drop the old owned Secret only after the new one is durably written. We
 	// only ever delete Secrets we own, so foreign Secrets are left alone.
 	if renamed {
@@ -922,6 +891,9 @@ func (r *S3AccessReconciler) reconcileConnectionDetailsApply(ctx context.Context
 
 func (r *S3AccessReconciler) reconcileConnectionDetailsRemove(ctx context.Context, rctx *s3AccessReconcileContext) error {
 	logger := log.FromContext(ctx).WithValues("function", "reconcileConnectionDetailsRemove")
+
+	// Projection is disabled, so a conflict over the Secret no longer applies.
+	meta.RemoveStatusCondition(&rctx.S3Access.Status.Conditions, s3v1alpha1.ConditionTypeOwnershipConflict)
 
 	if rctx.S3Access.Status.ConnectionDetailsSecretRef == nil {
 		return nil

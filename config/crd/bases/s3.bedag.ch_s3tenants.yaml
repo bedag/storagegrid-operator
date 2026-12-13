@@ -18,36 +18,47 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - description: The StorageGrid this tenant account belongs to
-      jsonPath: .spec.storageGridRef.name
-      name: StorageGrid
-      type: string
-    - description: Default S3 address
-      jsonPath: .status.s3EndpointConfig.defaultAddress
-      name: Default Address
-      type: string
-    - description: The class of the tenant
-      jsonPath: .status.s3EndpointConfig.s3TenantClassName
-      name: TenantClass
-      type: string
-    - description: Current phase of the tenant
-      jsonPath: .status.phase
-      name: Phase
-      type: string
-    - description: Ready status
+    - description: Whether the tenant is ready to use
       jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
       type: string
-    - description: Backing S3 Tenant Account
-      jsonPath: .status.s3TenantAccountRef.name
-      name: Account
+    - description: Why the tenant is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      type: string
+    - description: Binding phase of the tenant
+      jsonPath: .status.phase
+      name: Phase
       type: string
     - description: Configured capacity of the tenant
       jsonPath: .status.quota.limit
       name: Capacity
       type: string
+    - description: Storage used by the tenant
+      jsonPath: .status.quota.used
+      name: Used
+      type: string
+    - description: S3 endpoint URL
+      jsonPath: .status.s3EndpointConfig.url
+      name: Endpoint
+      type: string
+    - description: The class of the tenant
+      jsonPath: .status.s3EndpointConfig.s3TenantClassName
+      name: TenantClass
+      priority: 1
+      type: string
+    - description: The StorageGrid this tenant belongs to
+      jsonPath: .spec.storageGridRef.name
+      name: StorageGrid
+      priority: 1
+      type: string
+    - description: Bound S3TenantAccount
+      jsonPath: .status.s3TenantAccountRef.name
+      name: Account
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
-      name: AGE
+      name: Age
       type: date
     name: v1alpha1
     schema:
@@ -329,18 +340,17 @@ spec:
             type: object
           status:
             default: {}
-            description: S3TenantStatus defines the observed state of S3Tenant.
+            description: |-
+              S3TenantStatus defines the observed state of S3Tenant.
+
+              It is deliberately a subset of the S3TenantAccount status: it shows what a namespace user
+              needs to work with the tenant, and leaves the account's life cycle details (backend name,
+              deletion policy, retention, root credentials) on the cluster-scoped S3TenantAccount.
             properties:
               adminSecretRef:
                 default: {}
-                description: |-
-                  SecretRef for the admin tenant user.
-                  secret will be created and overridden by the operator, defaults to <S3 Tenant>-admin-credentials.
-                  the secret must contain the following keys:
-                    data:
-                      username: <base64 encoded username>
-                      password: <base64 encoded password>
-                  the admin user is used to manage the tenant and perform administrative tasks.
+                description: AdminSecretRef is the Secret holding the tenant admin
+                  user's username and password.
                 properties:
                   apiVersion:
                     description: API version of the referent.
@@ -384,8 +394,8 @@ spec:
                 x-kubernetes-map-type: atomic
               conditions:
                 description: |-
-                  Track s3Tenant conditions.
-                  Conditions is an array of conditions.
+                  Conditions describe the current state of the tenant. Ready summarizes the others:
+                  Synced, Bound, ConfigurationSynced and, while terminating, Deleting.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -445,87 +455,70 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               defaultBucketRegion:
-                description: Default region for the buckets of the tenant inherited
-                  from grid if not specified by the tenant.
+                description: |-
+                  DefaultBucketRegion is the region new buckets use when they do not set one,
+                  inherited from the StorageGrid unless the tenant sets spec.defaultBucketRegion.
                 type: string
               gridEndpoint:
                 description: |-
-                  grid endpoint of the backend.
-                  this is the endpoint to access the StorageGrid management API.
+                  GridEndpoint is the StorageGrid management API endpoint. Use it, together with
+                  TenantID and the admin credentials, to call the tenant management API.
                 type: string
               linkedBuckets:
                 description: |-
-                  keep track of linked buckets in this tenant.
-                  These are only the buckets managed by the operator itself.
-                  Manually created buckets are not visible here
+                  LinkedBuckets lists the S3Buckets that reference this tenant. Buckets created outside
+                  the operator are not listed.
                 items:
                   type: string
                 type: array
               observedGeneration:
-                description: |-
-                  ObservedGeneration is the most recent generation observed by the controller.
-                  It is used to track whether the controller has processed the latest spec changes.
+                description: ObservedGeneration is the metadata.generation the controller
+                  last reconciled.
                 format: int64
                 type: integer
               phase:
                 default: Pending
                 description: |-
-                  Phase displays the current state of the S3 Tenant.
-                  Possible values:.
-                  - "Pending": The tenant is being created.
-                  - "Ready": The tenant is ready to use.
-                  - "Failed": The tenant creation failed.
-                  - "Deleting": The tenant is being deleted.
-                  - "InProgress": The tenant is being updated.
-                  - "RetainThenDelete": The tenant is retained until its retention period ends, then deleted.
-                  - "Bound": The S3Tenant is bound to the S3TenantAccount and is ready to use.
+                  Phase is a short summary of the tenant's binding, for kubectl output.
+                  Tools should rely on conditions instead.
+                  - "Pending": the tenant has not been processed yet.
+                  - "Bound": the tenant is bound to its S3TenantAccount. Check the Ready condition to
+                    see whether the account is usable.
+                  - "Deleting": the tenant is being deleted; the Deleting condition says what it waits for.
                 enum:
                 - Pending
-                - Ready
-                - Failed
-                - Deleting
-                - InProgress
-                - RetainThenDelete
                 - Bound
+                - Deleting
                 type: string
               quota:
-                description: Quota of the S3 Tenant storage.
+                description: Quota is the tenant's storage quota and current usage
+                  against it.
                 properties:
                   limit:
                     anyOf:
                     - type: integer
                     - type: string
-                    description: Total storage limit for the S3 Tenant configured
-                      on the backend.
+                    description: Limit is the storage quota configured on the backend.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   used:
                     anyOf:
                     - type: integer
                     - type: string
-                    description: Total storage used by the S3 Tenant.
+                    description: Used is the storage currently used by the tenant.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                 type: object
               regions:
-                description: Available Regions for the S3 Tenant.
+                description: Regions lists the regions buckets of this tenant can
+                  be created in.
                 items:
                   type: string
                 type: array
-              s3AdminAccessKeyId:
-                description: |-
-                  S3AdminAccessKeyId is the ID for the administrative S3 access key.
-                  this key is used to manage buckets and objects in the tenant.
-                type: string
               s3AdminKeysSecretRef:
                 description: |-
-                  SecretRef for the admin s3 keys.
-                  secret will be created and overridden by the operator, defaults to <S3 Tenant>-s3-admin-keypair.
-                  the secret must contain the following keys:
-                    data:
-                      accessKeyId: <base64 encoded access key id>
-                      secretAccessKey: <base64 encoded secret access key>
-                  this is the administrative keypair to manage buckets and objects in the tenant.
+                  S3AdminKeysSecretRef is the Secret holding the tenant's administrative S3 keypair
+                  (accessKeyId, secretAccessKey), which can manage every bucket and object in the tenant.
                 properties:
                   apiVersion:
                     description: API version of the referent.
@@ -569,9 +562,8 @@ spec:
                 x-kubernetes-map-type: atomic
               s3EndpointConfig:
                 default: {}
-                description: |-
-                  S3 endpoint configuration for tenant users.
-                  Contains addresses to access your buckets and objects.
+                description: S3EndpointConfig describes how to reach the tenant's
+                  buckets over the S3 API.
                 properties:
                   addresses:
                     description: |-
@@ -617,7 +609,8 @@ spec:
                     type: string
                 type: object
               s3TenantAccountRef:
-                description: track a reference to the tenantAccount binding this tenant.
+                description: S3TenantAccountRef references the S3TenantAccount this
+                  tenant is bound to.
                 properties:
                   apiVersion:
                     description: API version of the referent.
@@ -660,15 +653,17 @@ spec:
                 type: object
                 x-kubernetes-map-type: atomic
               tenantID:
-                description: TenantID of the S3 Tenant.
+                description: |-
+                  TenantID is the StorageGrid account ID of the tenant, for example to use as the
+                  principal in bucket policies.
                 type: string
               tenantManagerURL:
                 description: |-
-                  TenantManagerURL of the S3 Tenant.
-                  Use this URL to manage the tenant using the Web UI.
+                  TenantManagerURL opens the StorageGrid Tenant Manager web UI for this tenant.
+                  Sign in with the admin credentials.
                 type: string
               usage:
-                description: Usage of the S3 Tenant.
+                description: Usage counts the objects and buckets stored in the tenant.
                 properties:
                   bucketCount:
                     description: total buckets created by the S3 Tenant.

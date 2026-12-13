@@ -55,3 +55,28 @@ var _ = Describe("Tenant phase CRD enum", func() {
 		})
 	}
 })
+
+// The S3Tenant reports its own, smaller set of phases; the CRD enum must accept each one.
+var _ = Describe("S3Tenant phase CRD enum", func() {
+	ctx := context.Background()
+
+	for _, phase := range s3v1alpha1.S3TenantPhases {
+		It(fmt.Sprintf("accepts status.phase %q on an S3Tenant", phase), func() {
+			quota := resource.MustParse("1Gi")
+			tenant := &s3v1alpha1.S3Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: "phase-enum-" + strings.ToLower(string(phase)), Namespace: "default"},
+				Spec: s3v1alpha1.S3TenantSpec{
+					CommonTenantSpec: s3v1alpha1.CommonTenantSpec{
+						StorageGridRef: corev1.LocalObjectReference{Name: "phase-enum-grid"},
+						StorageQuota:   &quota,
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, tenant)).To(Succeed()) })
+
+			tenant.Status.Phase = phase
+			Expect(k8sClient.Status().Update(ctx, tenant)).To(Succeed())
+		})
+	}
+})

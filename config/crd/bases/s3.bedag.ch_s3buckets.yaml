@@ -18,32 +18,47 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - description: The tenant the bucket belongs to
-      jsonPath: .spec.s3TenantRef.name
-      name: Tenant
+    - description: Whether the bucket is ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
       type: string
-    - description: The name of the bucket in the backned
-      jsonPath: .status.bucketName
-      name: BucketName
-      type: string
-    - description: The region of the bucket
-      jsonPath: .status.region
-      name: Region
-      type: string
-    - description: S3 API endpoint address
-      jsonPath: .status.s3EndpointConfig.defaultAddress
-      name: Endpoint
+    - description: Why the bucket is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
       type: string
     - description: Current lifecycle phase
       jsonPath: .status.phase
       name: Phase
       type: string
-    - description: Number of objects in bucket
+    - description: The tenant the bucket belongs to
+      jsonPath: .spec.s3TenantRef.name
+      name: Tenant
+      type: string
+    - description: The name of the bucket on the backend
+      jsonPath: .status.bucketName
+      name: BucketName
+      type: string
+    - description: Number of objects in the bucket
       jsonPath: .status.bucketUsage.objectCount
       name: Objects
       type: integer
+    - description: Bytes stored in the bucket
+      jsonPath: .status.bucketUsage.bytes
+      name: Size
+      priority: 1
+      type: string
+    - description: The region of the bucket
+      jsonPath: .status.region
+      name: Region
+      priority: 1
+      type: string
+    - description: S3 endpoint URL
+      jsonPath: .status.s3EndpointConfig.url
+      name: Endpoint
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
-      name: AGE
+      name: Age
       type: date
     name: v1alpha1
     schema:
@@ -346,8 +361,9 @@ spec:
                 type: object
               conditions:
                 description: |-
-                  Track s3Bucket conditions.
-                  Conditions is an array of conditions.
+                  Conditions describe the current state of the bucket. Ready summarizes Synced, TenantReady and Created. ObjectLockSynced,
+                  LifecycleSynced, ConsistencySynced and PolicySynced report the individual bucket
+                  settings; Draining and Deleting report long-running operations.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -504,9 +520,16 @@ spec:
                 description: track last successfully applied policy (from deprecated
                   bucketPolicyJson).
                 type: string
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation the controller
+                  last reconciled.
+                format: int64
+                type: integer
               phase:
                 default: Pending
-                description: Phase represents the current lifecycle phase of the bucket.
+                description: |-
+                  Phase is a short summary of the bucket's life cycle, for kubectl output.
+                  Tools should rely on conditions instead.
                 type: string
               region:
                 description: The region the bucket is created in.

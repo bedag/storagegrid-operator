@@ -293,7 +293,7 @@ type StorageGridStatus struct {
 	// +optional
 	StorageGridUsage StorageGridUsage `json:"usage,omitempty"`
 
-	// Displays whether the StorageGrid is ready or not.
+	// Ready mirrors the status of the Ready condition, which tools should prefer.
 	// +kubebuilder:default=false
 	Ready bool `json:"ready,omitempty"`
 
@@ -304,9 +304,13 @@ type StorageGridStatus struct {
 	// +kubebuilder:default=false
 	S3ObjectLockAvailable *bool `json:"s3ObjectLockAvailable,omitempty"`
 
-	// Track StorageGrid conditions.
-	// Track s3Tenant conditions.
-	// Conditions is an array of conditions.
+	// ObservedGeneration is the metadata.generation the controller last reconciled.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Conditions describe the current state of the grid. Ready summarizes Synced and Reachable; S3ObjectLockSupported reports
+	// the grid-wide S3 Object Lock capability.
+	// +optional
 	// +patchStrategy=merge
 	// +listType=map
 	// +listMapKey=type
@@ -336,9 +340,13 @@ type StorageGridUsage struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName={"sg","sgs"}
-// +kubebuilder:printcolumn:name="Ready",type="boolean",JSONPath=".status.ready",description="The current readiness state of the StorageGrid"
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the StorageGrid is ready"
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the StorageGrid is (not) ready"
+// +kubebuilder:printcolumn:name="Tenants",type="integer",JSONPath=".status.usage.tenantCount",description="Number of tenants on the grid"
+// +kubebuilder:printcolumn:name="ObjectLock",type="boolean",JSONPath=".status.s3ObjectLockAvailable",description="Whether S3 Object Lock is enabled grid-wide"
 // +kubebuilder:printcolumn:name="DeletionPolicy",type="string",JSONPath=".status.defaultTenantDeletionPolicy.policy",description="Deletion policy by default for tenants"
-// +kubebuilder:printcolumn:JSONPath=`.metadata.creationTimestamp`,name=`AGE`,type=date
+// +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".spec.managementEndpoint",description="Management API endpoint",priority=1
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 
 // StorageGrid is the Schema for the storagegrids API.
 type StorageGrid struct {

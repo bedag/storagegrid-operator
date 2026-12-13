@@ -17,25 +17,33 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - description: The StorageGrid this tenant account belongs to
+    - description: Whether the class is ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - description: Why the class is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      type: string
+    - description: The StorageGrid this class belongs to
       jsonPath: .spec.storageGridRef.name
       name: StorageGrid
       type: string
-    - description: Displayname within StorageGrid
+    - description: Display name of the gateway endpoint in StorageGrid
       jsonPath: .status.displayName
       name: DisplayName
       type: string
-    - description: Default S3 address
-      jsonPath: .status.s3EndpointConfig.defaultAddress
-      name: Default Address
+    - description: S3 endpoint URL
+      jsonPath: .status.s3EndpointConfig.url
+      name: Endpoint
       type: string
-    - description: Where it will be enforced, so only tenants in this class can use
-        the backing gateway
+    - description: Whether only tenants of this class may use the backing gateway
       jsonPath: .spec.enforce
       name: Enforce
-      type: string
+      priority: 1
+      type: boolean
     - jsonPath: .metadata.creationTimestamp
-      name: AGE
+      name: Age
       type: date
     name: v1alpha1
     schema:
@@ -134,10 +142,8 @@ spec:
             description: S3TenantClassStatus defines the observed state of S3TenantClass.
             properties:
               conditions:
-                description: |-
-                  Track S3TenantClass conditions.
-                  Track s3Tenant conditions.
-                  Conditions is an array of conditions.
+                description: Conditions describe the current state of the class. Ready
+                  summarizes Synced and StorageGridReady.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -211,6 +217,11 @@ spec:
                 description: Track the last time the S3TenantClass was updated.
                 format: date-time
                 type: string
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation the controller
+                  last reconciled.
+                format: int64
+                type: integer
               port:
                 description: Port for the S3TenantClass.
                 format: int32

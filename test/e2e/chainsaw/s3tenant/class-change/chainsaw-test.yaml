@@ -52,7 +52,7 @@ spec:
                 name: ($tenantName)
               spec:
                 s3TenantClassName: ($values.alternateTenantClass.name)
-        # The account controller rejects the change — S3Tenant reflects this via AccountReady going False.
+        # The account controller rejects the change — S3Tenant reflects this via Bound going False.
         - assert:
             timeout: 2m
             resource:
@@ -61,7 +61,7 @@ spec:
               metadata:
                 name: ($tenantName)
               status:
-                (conditions[?type == 'AccountReady']):
+                (conditions[?type == 'Bound']):
                   - status: "False"
 
     # ── Step 4: Revert class and re-verify Ready ────────────────────────

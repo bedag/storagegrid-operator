@@ -81,19 +81,47 @@ type S3TenantFeatures struct {
 
 // S3TenantAccountStatus defines the observed state of S3TenantAccount.
 type S3TenantAccountStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster.
-	// Important: Run "make" to regenerate code after modifying this file.
+	// Phase is a short summary of the account's life cycle, for kubectl output.
+	// Tools should rely on conditions instead.
+	// - "Pending": the account has not been processed yet.
+	// - "Ready": the backend tenant exists and no S3Tenant is bound (available for claiming).
+	// - "Bound": the backend tenant exists and an S3Tenant is bound.
+	// - "Failed": the account is not ready; the Ready condition says why.
+	// - "RetainThenDelete": the S3Tenant was deleted; the account is kept until status.deletionTimestamp.
+	// - "Deleting": the account is being deleted; the Deleting condition says what it waits for.
+	// - "InProgress": reserved, not set by the current controller.
+	// +optional
+	// +kubebuilder:default="Pending"
+	// +kubebuilder:validation:Enum=Pending;Ready;Failed;Deleting;InProgress;RetainThenDelete;Bound
+	Phase Phase `json:"phase,omitempty"`
 
-	// embed common tenant status.
+	// ObservedGeneration is the metadata.generation the controller last reconciled.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Conditions describe the current state of the account. Ready summarizes Synced,
+	// StorageGridReady and QuotaSufficient. Bound, Created, Retained, RetainThenDelete,
+	// DeletionTimestampReached and Deleting describe the binding and deletion life cycle.
+	// +optional
+	// +patchStrategy=merge
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
+
+	// The backend tenant's quota, usage, regions, endpoints and credential Secrets. The bound
+	// S3Tenant mirrors exactly these fields.
 	CommonTenantStatus `json:",inline"`
 
-	// Compiled description with all metadata.
-	// This will include the owner, description and additional metadata.
-	// Used to track changes in the tenant description.
+	// S3AdminAccessKeyId is the ID of the tenant's administrative S3 access key.
+	// +optional
+	S3AdminAccessKeyId string `json:"s3AdminAccessKeyId,omitempty"`
+
+	// Description is the compiled backend tenant description, including the ownership
+	// metadata, the user description and additional metadata. Used to detect drift.
 	// +optional
 	Description string `json:"description,omitempty"`
 
-	// Reference to the S3Tenant this account is bounded by.
+	// S3TenantRef references the S3Tenant bound to this account.
 	// +optional
 	S3TenantRef *corev1.ObjectReference `json:"s3TenantRef,omitempty"`
 
@@ -101,64 +129,47 @@ type S3TenantAccountStatus struct {
 	// +optional
 	BoundTenant string `json:"boundTenant,omitempty"`
 
-	// ObservedTenantBackendName is the actual name in the backend.
+	// ObservedTenantBackendName is the tenant's current name on the backend.
 	// +optional
 	// +kubebuilder:default=""
 	ObservedTenantBackendName *string `json:"observedTenantBackendName,omitempty"`
 
-	// DesiredTenantBackendName is the name of the desired state in the backend.
+	// DesiredTenantBackendName is the name the tenant should have on the backend.
 	// +optional
 	DesiredTenantBackendName *string `json:"desiredTenantBackendName,omitempty"`
 
-	// DeletionTimestamp is set when the tenant account is due for deletion.
-	// if this timestamp is reached, the tenant account will be deleted both in Kubernetes and in the backend.
+	// DeletionTimestamp is when a retained account is due for deletion. Once reached, the
+	// account is deleted both in Kubernetes and on the backend.
 	// +optional
 	DeletionTimestamp *metav1.Time `json:"deletionTimestamp,omitempty"`
 
-	// SecretRef for the root tenant user.
-	// secret will be created and overridden by the operator, defaults to <S3 Tenant>-admin-credentials.
-	// the secret must contain the following keys:
-	//   data:
-	//     username: <base64 encoded username>
-	//     password: <base64 encoded password>
-	// the root user is used to manage the tenant and perform administrative tasks.
-	// the root user is only for the platform team and should not be used by end users.
+	// RootSecretRef is the Secret holding the tenant root user's credentials.
+	// The root user is for the platform team only and must not be handed to end users.
 	// +optional
 	// +kubebuilder:default:={}
 	RootSecretRef *corev1.ObjectReference `json:"rootSecretRef"`
 
-	// This is the applied tenant deletion policy.
-	// this is either the policy set in the StorageGrid CRD or the one overridden in the S3TenantAccount.
-	// this is needed to track changes in the deletion policy.
+	// TenantDeletionPolicy is the deletion policy in effect: the account's
+	// spec.tenantDeletionPolicy, or else the StorageGrid default.
 	// +optional
 	TenantDeletionPolicy *TenantDeletionPolicy `json:"tenantDeletionPolicy,omitempty"`
-
-	// ObservedGeneration is the most recent generation observed by the controller.
-	// It is used to track whether the controller has processed the latest spec changes.
-	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-
-	// Track s3Tenant conditions.
-	// Track s3Tenant conditions.
-	// Conditions is an array of conditions.
-	// +patchStrategy=merge
-	// +listType=map
-	// +listMapKey=type
-	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:printcolumn:name="S3Tenant",type="string",JSONPath=".status.boundTenant",description="The s3 Tenant this account is bound to"
-// +kubebuilder:printcolumn:name="TenantBackendName",type="string",JSONPath=".status.observedTenantBackendName",description="The name of the tenant in the backend"
-// +kubebuilder:printcolumn:name="StorageGrid",type="string",JSONPath=".spec.storageGridRef.name",description="The StorageGrid this tenant account belongs to"
-// +kubebuilder:printcolumn:name="Capacity",type="string",JSONPath=".status.quota.limit",description="Configured capacity of the tenant"
-// +kubebuilder:printcolumn:name="Default Address",type="string",JSONPath=".status.s3EndpointConfig.defaultAddress",description="Default S3 address"
-// +kubebuilder:printcolumn:name="TenantClass",type="string",JSONPath=".status.s3EndpointConfig.s3TenantClassName",description="The class of the tenant account"
-// +kubebuilder:printcolumn:name="DeletionPolicy",type="string",JSONPath=".status.tenantDeletionPolicy.policy",description="Deletion policy for this tenant"
-// +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase",description="Current phase of the tenant account"
-// +kubebuilder:printcolumn:JSONPath=`.metadata.creationTimestamp`,name=`AGE`,type=date
 // +kubebuilder:resource:scope=Cluster,shortName={"s3accs","s3acc"}
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the account is ready"
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the account is (not) ready"
+// +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase",description="Life cycle phase of the account"
+// +kubebuilder:printcolumn:name="S3Tenant",type="string",JSONPath=".status.boundTenant",description="The S3Tenant this account is bound to"
+// +kubebuilder:printcolumn:name="Backend Name",type="string",JSONPath=".status.observedTenantBackendName",description="The name of the tenant on the backend"
+// +kubebuilder:printcolumn:name="Capacity",type="string",JSONPath=".status.quota.limit",description="Configured capacity of the tenant"
+// +kubebuilder:printcolumn:name="DeletionPolicy",type="string",JSONPath=".status.tenantDeletionPolicy.policy",description="Deletion policy for this tenant"
+// +kubebuilder:printcolumn:name="StorageGrid",type="string",JSONPath=".spec.storageGridRef.name",description="The StorageGrid this account belongs to",priority=1
+// +kubebuilder:printcolumn:name="TenantID",type="string",JSONPath=".status.tenantID",description="StorageGrid account ID",priority=1
+// +kubebuilder:printcolumn:name="TenantClass",type="string",JSONPath=".status.s3EndpointConfig.s3TenantClassName",description="The class of the tenant account",priority=1
+// +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".status.s3EndpointConfig.url",description="S3 endpoint URL",priority=1
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 
 // S3TenantAccount is the Schema for the s3tenantaccounts API.
 type S3TenantAccount struct {

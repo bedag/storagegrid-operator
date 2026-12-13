@@ -156,13 +156,18 @@ the patterns of Cluster API, Crossplane and Flux:
 - **`Synced`** reports whether the last reconciliation applied the spec without error.
   Expected waits (a deletion waiting for buckets, a pending claim) keep it `True`.
 - **`Deleting`** explains what a deletion is waiting for.
-- **`StorageGridReady`**, **`TenantReady`** and **`Bound`** report the resource's dependencies;
+- **`StorageGridReady`**, **`TenantReady`**, **`Bound`** and **`AccountReady`** report the
+  resource's dependencies;
   feature conditions (`LifecycleSynced`, `PolicySynced`, `ObjectLockSynced`,
   `ConsistencySynced`, `QuotaSufficient`, ...) report individual settings.
 - `status.observedGeneration` tells you whether the operator has seen your latest change;
   each condition also carries the generation it was evaluated for.
-- On an `S3Tenant`, **`ConfigurationSynced`** tells you whether the backing account has
-  applied your latest spec.
+- On an `S3Tenant`, **`Bound`** turns `True` once its account and credentials exist (phase
+  `Pending` until then), **`AccountReady`** tells you whether the account is usable right
+  now, and **`ConfigurationSynced`** whether it has applied your latest spec.
+- An `S3Bucket` or `S3Access` waits for its `S3Tenant` to be `Bound`: you can apply a tenant,
+  its buckets and accesses in one go, and they report `TenantReady=False` with reason
+  `TenantNotBound` (phase `Pending`) until the tenant is ready for them.
 
 `kubectl get` shows `READY` and `REASON` for every kind; `-o wide` adds the details. Wait for a
 resource with:
@@ -178,8 +183,8 @@ deletion policy, retention, root credentials) stay on the cluster-scoped `S3Tena
 
 See [Status and Conditions](../docs/architecture/status-conditions.md) for the full list per
 kind and the mapping from the condition types older versions used (`ReconcileSucceeded` is
-now `Synced`; `BackingResourceReady`, `AccountReady` and `Pending` were replaced by
-`StorageGridReady`, `TenantReady` and `Bound`).
+now `Synced`; `BackingResourceReady` and `Pending` were replaced by `StorageGridReady`,
+`TenantReady` and `Bound`).
 
 ## Installation
 

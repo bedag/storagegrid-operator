@@ -56,9 +56,16 @@ const (
 
 	// ConditionTypeBound reports the S3Tenant/S3TenantAccount binding, like a
 	// PersistentVolumeClaim and its PersistentVolume. On an S3TenantAccount it is True
-	// while an S3Tenant claims the account; on an S3Tenant it is True once its account
-	// exists, carries the tenant's spec and is bound.
+	// while an S3Tenant claims the account. On an S3Tenant it turns True once its account
+	// has provisioned the backend tenant and its credentials, and stays True while the
+	// account's binding holds, even while the account is not ready (see AccountReady).
+	// S3Buckets and S3Accesses wait for it before they use the tenant.
 	ConditionTypeBound = "Bound"
+
+	// ConditionTypeAccountReady reports, on an S3Tenant, whether its bound S3TenantAccount
+	// is usable. It carries the account's Ready reason but not its message, which is meant
+	// for platform administrators.
+	ConditionTypeAccountReady = "AccountReady"
 
 	// ConditionTypeCreated records that the backend object (tenant or bucket) exists and
 	// is owned by this resource. The controllers gate creation and import on it, so its
@@ -128,8 +135,6 @@ const (
 	// LegacyConditionTypeBackingResourceReady was replaced by ConditionTypeStorageGridReady,
 	// ConditionTypeTenantReady and, on an S3Tenant, ConditionTypeBound.
 	LegacyConditionTypeBackingResourceReady = "BackingResourceReady"
-	// LegacyConditionTypeAccountReady was merged into ConditionTypeBound on an S3Tenant.
-	LegacyConditionTypeAccountReady = "AccountReady"
 	// LegacyConditionTypePending was merged into ConditionTypeBound on an S3Tenant.
 	LegacyConditionTypePending = "Pending"
 )
@@ -138,7 +143,6 @@ const (
 var LegacyConditionTypes = []string{
 	LegacyConditionTypeReconcileSucceeded,
 	LegacyConditionTypeBackingResourceReady,
-	LegacyConditionTypeAccountReady,
 	LegacyConditionTypePending,
 }
 

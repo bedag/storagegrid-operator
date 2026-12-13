@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -54,7 +55,8 @@ type S3TenantSpec struct {
 type S3TenantStatus struct {
 	// Phase is a short summary of the tenant's binding, for kubectl output.
 	// Tools should rely on conditions instead.
-	// - "Pending": the tenant has not been processed yet.
+	// - "Pending": the tenant is not bound yet; the Bound condition says what it waits for.
+	//   S3Buckets and S3Accesses wait until it is bound.
 	// - "Bound": the tenant is bound to its S3TenantAccount. Check the Ready condition to
 	//   see whether the account is usable.
 	// - "Deleting": the tenant is being deleted; the Deleting condition says what it waits for.
@@ -67,8 +69,8 @@ type S3TenantStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Conditions describe the current state of the tenant. Ready summarizes Synced and
-	// Bound, and while the tenant terminates carries the reason of Deleting.
+	// Conditions describe the current state of the tenant. Ready summarizes Synced, Bound
+	// and AccountReady, and while the tenant terminates carries the reason of Deleting.
 	// ConfigurationSynced reports whether the account has applied the latest spec.
 	// +optional
 	// +patchStrategy=merge
@@ -128,6 +130,10 @@ type S3TenantList struct {
 // use this tenant to reach the StorageGrid backend. Pass dependentTerminating=true when the
 // caller is itself being deleted.
 //
+// The tenant must be Bound: its backend tenant and admin credentials exist. Whether the
+// account is ready does not matter here - a grid outage fails the dependent's own backend
+// calls, and a tenant over its quota must still let users delete data and buckets.
+//
 // A terminating tenant still serves cleanup. Its backend tenant and admin credentials live
 // until the S3TenantAccount finalizes, and the tenant blocks its own deletion on exactly
 // these dependents - so refusing them while it terminates would deadlock the pair: the
@@ -135,11 +141,17 @@ type S3TenantList struct {
 // not being deleted is still refused, since there is no point starting new work against a
 // tenant that is going away.
 func (t *S3Tenant) CanServeBackendOperations(dependentTerminating bool) bool {
-	if t.Status.Phase == PhaseBound {
-		return true
+	// An operator older than the Bound condition reported the binding through the phase only.
+	bound := t.Status.Phase == PhaseBound || t.Status.Phase == PhaseDeleting
+	if c := meta.FindStatusCondition(t.Status.Conditions, ConditionTypeBound); c != nil {
+		bound = c.Status == metav1.ConditionTrue
 	}
 
-	return dependentTerminating && t.Status.Phase == PhaseDeleting
+	if t.Status.Phase == PhaseDeleting || !t.DeletionTimestamp.IsZero() {
+		return bound && dependentTerminating
+	}
+
+	return bound
 }
 
 func init() {

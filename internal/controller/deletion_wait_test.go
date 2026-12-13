@@ -335,12 +335,15 @@ var _ = Describe("A terminating tenant reports Deleting, not Bound", func() {
 		Expect(ready.Message).To(ContainSubstring("logs"))
 	})
 
-	It("still reports Bound for a live tenant", func() {
+	It("reports Bound for a live tenant that is bound, Pending otherwise", func() {
 		tenant := &s3v1alpha1.S3Tenant{ObjectMeta: metav1.ObjectMeta{Name: "live", Namespace: "default"}}
 		r := newTenantReconciler(tenant)
 
 		r.deriveReadiness(ctx, tenant)
+		Expect(tenant.Status.Phase).To(Equal(s3v1alpha1.PhasePending))
 
+		r.setCondition(tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionTrue, "AccountBound", "")
+		r.deriveReadiness(ctx, tenant)
 		Expect(tenant.Status.Phase).To(Equal(s3v1alpha1.PhaseBound))
 	})
 })
@@ -546,6 +549,29 @@ var _ = Describe("Dependents of a terminating tenant", func() {
 
 	It("does not open the gate for other non-bound phases", func() {
 		Expect(pendingTenant.CanServeBackendOperations(true)).To(BeFalse())
+	})
+
+	// The phase-only cases above are tenants an older operator reported on. Once the Bound
+	// condition is set it decides, whatever the account's readiness.
+	withBound := func(status metav1.ConditionStatus, phase s3v1alpha1.Phase) *s3v1alpha1.S3Tenant {
+		return &s3v1alpha1.S3Tenant{Status: s3v1alpha1.S3TenantStatus{
+			Phase:      phase,
+			Conditions: []metav1.Condition{{Type: s3v1alpha1.ConditionTypeBound, Status: status}},
+		}}
+	}
+
+	It("waits for a tenant that is not bound yet", func() {
+		Expect(withBound(metav1.ConditionFalse, s3v1alpha1.PhasePending).CanServeBackendOperations(false)).To(BeFalse())
+		Expect(withBound(metav1.ConditionFalse, s3v1alpha1.PhasePending).CanServeBackendOperations(true)).To(BeFalse())
+	})
+
+	It("serves a bound tenant whose account is not ready", func() {
+		Expect(withBound(metav1.ConditionTrue, s3v1alpha1.PhaseBound).CanServeBackendOperations(false)).To(BeTrue())
+	})
+
+	It("serves only terminating dependents of a bound, terminating tenant", func() {
+		Expect(withBound(metav1.ConditionTrue, s3v1alpha1.PhaseDeleting).CanServeBackendOperations(true)).To(BeTrue())
+		Expect(withBound(metav1.ConditionTrue, s3v1alpha1.PhaseDeleting).CanServeBackendOperations(false)).To(BeFalse())
 	})
 
 	It("does not block a terminating bucket at the readiness gate", func() {

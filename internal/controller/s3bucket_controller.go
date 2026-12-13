@@ -216,14 +216,11 @@ func (r *S3BucketReconciler) doReconcile(ctx context.Context, rctx *bucketReconc
 	r.reconcileSecretRefs(ctx, rctx)
 	r.reconcileS3EndpointConfig(ctx, rctx)
 
-	// Validate tenant readiness.
+	// Wait until the tenant can serve this bucket. Waiting is not a failure: the tenant
+	// watch wakes the bucket, and the requeue is only a backstop.
 	if err := r.reconcileTenantReadiness(ctx, rctx); err != nil {
-		rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhasePending
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "TenantNotReady", err.Error())
-		r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse, "TenantNotReady", err.Error())
-		r.emitEvent(rctx, corev1.EventTypeNormal, EventBucketTenantNotReady,
-			fmt.Sprintf("Waiting for S3Tenant %s to become ready (current phase: %s)", rctx.S3Tenant.Name, rctx.S3Tenant.Status.Phase))
-		return err
+		r.waitForTenant(rctx)
+		return nil
 	}
 
 	// Initialize tenant client.
@@ -488,6 +485,25 @@ func (r *S3BucketReconciler) reconcileTenantReadiness(ctx context.Context, rctx 
 
 	log.V(1).Info("Tenant is ready for operations")
 	return nil
+}
+
+// waitForTenant reports that the bucket waits for its S3Tenant: one that is not bound yet,
+// or one that is being deleted while this bucket is not.
+func (r *S3BucketReconciler) waitForTenant(rctx *bucketReconcileContext) {
+	reason := "TenantNotBound"
+	message := fmt.Sprintf("Waiting for S3Tenant %s to be bound to its S3TenantAccount", rctx.S3Tenant.Name)
+	if !rctx.S3Tenant.DeletionTimestamp.IsZero() {
+		reason, message = "TenantDeleting", fmt.Sprintf("S3Tenant %s is being deleted", rctx.S3Tenant.Name)
+	}
+
+	if previous := meta.FindStatusCondition(rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeTenantReady); previous == nil || previous.Reason != reason {
+		r.emitEvent(rctx, corev1.EventTypeNormal, EventBucketTenantNotReady, message)
+	}
+
+	rctx.Bucket.Status.Phase = s3v1alpha1.BucketPhasePending
+	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse, reason, message)
+	r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "WaitingForTenant", message)
+	rctx.RequeAfter = metav1.Duration{Duration: s3v1alpha1.TenantWaitPollInterval}
 }
 
 func (r *S3BucketReconciler) reconcileTenantClient(ctx context.Context, rctx *bucketReconcileContext) error {
@@ -2204,8 +2220,9 @@ func (r *S3BucketReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // tenantEndpointChangePredicate triggers reconciliation only when the tenant's
-// S3EndpointConfig changes (e.g. due to an S3TenantClassName change). All other
-// tenant status updates are ignored for now to avoid unnecessary bucket reconciliations.
+// S3EndpointConfig changes (e.g. due to an S3TenantClassName change) or when the tenant
+// starts or stops serving its buckets (it gets bound, or it is being deleted). All other
+// tenant status updates are ignored to avoid unnecessary bucket reconciliations.
 func (r *S3BucketReconciler) tenantEndpointChangePredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
@@ -2218,7 +2235,8 @@ func (r *S3BucketReconciler) tenantEndpointChangePredicate() predicate.Predicate
 			if !okOld || !okNew {
 				return false
 			}
-			return !reflect.DeepEqual(oldT.Status.S3EndpointConfig, newT.Status.S3EndpointConfig)
+			return !reflect.DeepEqual(oldT.Status.S3EndpointConfig, newT.Status.S3EndpointConfig) ||
+				oldT.CanServeBackendOperations(false) != newT.CanServeBackendOperations(false)
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool {
 			// Bucket reconciliation handles tenant disappearance on its next loop.

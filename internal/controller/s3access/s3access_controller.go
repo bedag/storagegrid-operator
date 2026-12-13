@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -55,6 +56,7 @@ type S3AccessReconciler struct {
 type s3AccessReconcileContext struct {
 	ObjectUpdated            bool
 	DoRequeue                bool
+	RequeueAfter             time.Duration
 	S3Access                 *s3v1alpha1.S3Access
 	S3Bucket                 *s3v1alpha1.S3Bucket
 	Policies                 []*s3v1alpha1.S3Policy
@@ -148,8 +150,16 @@ func (r *S3AccessReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// if an error already occurred during reconciliation, we just return that error.
 	}
 
-	return ctrl.Result{Requeue: rctx.DoRequeue}, err
+	return ctrl.Result{Requeue: rctx.DoRequeue, RequeueAfter: rctx.RequeueAfter}, err
 }
+
+// tenantWaitError reports that the S3Tenant cannot serve this S3Access yet.
+type tenantWaitError struct {
+	message  string
+	deleting bool
+}
+
+func (e *tenantWaitError) Error() string { return e.message }
 
 func (r *S3AccessReconciler) doReconcile(ctx context.Context, rctx *s3AccessReconcileContext) error {
 	// Resolve bucket and tenant references.
@@ -165,7 +175,21 @@ func (r *S3AccessReconciler) doReconcile(ctx context.Context, rctx *s3AccessReco
 	}
 
 	// Initialize tenant client (needed before finalize for potential backend cleanup).
-	if err := r.reconcileTenantClient(ctx, rctx); err != nil {
+	// Waiting for the tenant is not a failure: report it and poll, since S3Accesses do not
+	// watch S3Tenants.
+	err := r.reconcileTenantClient(ctx, rctx)
+	var wait *tenantWaitError
+	if errors.As(err, &wait) {
+		reason := "TenantNotBound"
+		if wait.deleting {
+			reason = "TenantDeleting"
+		}
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse, reason, wait.message)
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "WaitingForTenant", wait.message)
+		rctx.RequeueAfter = s3v1alpha1.TenantWaitPollInterval
+		return nil
+	}
+	if err != nil {
 		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "TenantNotReady", err.Error())
 		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse, "TenantNotReady", fmt.Sprintf("The bucket's S3Tenant cannot serve requests: %v", err))
 		return err
@@ -514,7 +538,11 @@ func (r *S3AccessReconciler) reconcileTenantClient(ctx context.Context, rctx *s3
 	// that is itself being deleted - this runs before the finalizer step, so refusing here
 	// would stop the S3Access from ever removing its backend user.
 	if !s3Tenant.CanServeBackendOperations(!rctx.S3Access.DeletionTimestamp.IsZero()) {
-		return fmt.Errorf("tenant %s is not ready, current phase: %s", s3Tenant.Name, s3Tenant.Status.Phase)
+		message := fmt.Sprintf("Waiting for S3Tenant %s to be bound to its S3TenantAccount", s3Tenant.Name)
+		if !s3Tenant.DeletionTimestamp.IsZero() {
+			message = fmt.Sprintf("S3Tenant %s is being deleted", s3Tenant.Name)
+		}
+		return &tenantWaitError{message: message, deleting: !s3Tenant.DeletionTimestamp.IsZero()}
 	}
 
 	// Fetch tenant admin credentials.

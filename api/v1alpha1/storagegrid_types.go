@@ -42,6 +42,10 @@ const (
 	// workqueue's exponential backoff (which saturates at 16m40s).
 	DefaultDeletionPollInterval                = 30 * time.Second
 	DefaultDeletionBackendConfirmationInterval = 1 * time.Minute
+
+	// TenantWaitPollInterval bounds how often an S3Bucket or S3Access re-checks an S3Tenant
+	// that cannot serve it yet. Provisioning takes seconds; S3Buckets are also woken by a watch.
+	TenantWaitPollInterval = 5 * time.Second
 )
 
 type TenantDeletionPolicyType string

@@ -394,8 +394,8 @@ spec:
                 x-kubernetes-map-type: atomic
               conditions:
                 description: |-
-                  Conditions describe the current state of the tenant. Ready summarizes Synced and
-                  Bound, and while the tenant terminates carries the reason of Deleting.
+                  Conditions describe the current state of the tenant. Ready summarizes Synced, Bound
+                  and AccountReady, and while the tenant terminates carries the reason of Deleting.
                   ConfigurationSynced reports whether the account has applied the latest spec.
                 items:
                   description: Condition contains details for one aspect of the current
@@ -483,7 +483,8 @@ spec:
                 description: |-
                   Phase is a short summary of the tenant's binding, for kubectl output.
                   Tools should rely on conditions instead.
-                  - "Pending": the tenant has not been processed yet.
+                  - "Pending": the tenant is not bound yet; the Bound condition says what it waits for.
+                    S3Buckets and S3Accesses wait until it is bound.
                   - "Bound": the tenant is bound to its S3TenantAccount. Check the Ready condition to
                     see whether the account is usable.
                   - "Deleting": the tenant is being deleted; the Deleting condition says what it waits for.

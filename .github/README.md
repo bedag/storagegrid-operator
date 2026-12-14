@@ -614,7 +614,8 @@ details and the `REASON` and `MESSAGE` of the `Ready` condition.
 
 **Ownership Tracking:**
 - Ownership is tracked via metadata in the tenant's description field in StorageGrid
-- Metadata includes: `managed_by`, `cr_uid`, `cluster`, `cr_name`, `kubernetes_namespace`, `last_reconciled`
+- Metadata includes: `managed_by`, `cr_uid`, `cluster`, `cr_name`, `kubernetes_namespace`
+- The operator writes the description only when this metadata changes
 - This metadata is preserved even if the operator is uninstalled
 
 **Import States:**
@@ -1425,7 +1426,7 @@ The description holds one `key:value` pair per line, and the ownership lines dec
 
 - `description` and `additionalTenantMetadata` values must not contain line breaks. Values are at most 256 characters.
 - `additionalTenantMetadata` keys may only use letters, digits, `_`, `.` and `-`, with at most 32 keys.
-- The keys the operator writes itself (`managed_by`, `cr_uid`, `cluster`, `cr_name`, `kubernetes_namespace`, `last_reconciled`, `user_description`) are reserved.
+- The keys the operator writes itself (`managed_by`, `cr_uid`, `cluster`, `cr_name`, `kubernetes_namespace`, `user_description`) are reserved, and so is `last_reconciled`, which older versions wrote.
 
 Existing resources that break these rules keep working until the field is changed.
 

@@ -120,7 +120,8 @@ type S3AccessStatus struct {
 	// +kubebuilder:validation:MaxItems=32
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
 
-	// AccessKeyId is the access key ID of this access's S3 user.
+	// AccessKeyId is StorageGrid's ID of this access's S3 key pair, which the operator needs to
+	// replace the keys. It is not the S3 access key: that is in the credentials Secret.
 	// +optional
 	AccessKeyId string `json:"accessKeyId,omitempty"`
 
@@ -153,12 +154,11 @@ type S3AccessStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the access is ready"
-// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the access is (not) ready"
-// +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase",description="Current lifecycle phase"
-// +kubebuilder:printcolumn:name="Bucket",type="string",JSONPath=".spec.s3BucketRef.name",description="The bucket this access belongs to"
-// +kubebuilder:printcolumn:name="ConnectionDetails",type="string",JSONPath=".status.connectionDetailsSecretRef.name",description="Name of the user-facing connection-details secret"
-// +kubebuilder:printcolumn:name="AccessKeyID",type="string",JSONPath=".status.accessKeyId",description="S3 access key ID",priority=1
+// +kubebuilder:printcolumn:name="Bucket",type="string",JSONPath=".spec.s3BucketRef.name",description="The S3Bucket this access belongs to"
+// +kubebuilder:printcolumn:name="Secret",type="string",JSONPath=".status.connectionDetailsSecretRef.name",description="Connection-details Secret to mount in workloads"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the access is (not) ready",priority=1
+// +kubebuilder:printcolumn:name="Message",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].message",description="Details of the Ready condition",priority=1
 
 // S3Access is the Schema for the s3accesses API.
 type S3Access struct {

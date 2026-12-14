@@ -129,7 +129,6 @@ func (r *S3PolicyReconciler) doReconcile(ctx context.Context, rctx *policyReconc
 		return err
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Finalizer updated")
 		return nil
 	}
 
@@ -143,7 +142,7 @@ func (r *S3PolicyReconciler) doReconcile(ctx context.Context, rctx *policyReconc
 
 	// set ready condition
 	r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Policy rendered")
-	r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "Policy rendered and ready to use")
+	r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonReady, "Policy is ready to use")
 	rctx.Policy.Status.CommonPolicyStatus.Ready = true
 
 	return nil

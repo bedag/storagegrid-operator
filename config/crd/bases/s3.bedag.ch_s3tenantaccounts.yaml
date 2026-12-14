@@ -22,29 +22,33 @@ spec:
       jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
       type: string
-    - description: Why the account is (not) ready
-      jsonPath: .status.conditions[?(@.type=='Ready')].reason
-      name: Reason
-      type: string
     - description: Life cycle phase of the account
       jsonPath: .status.phase
       name: Phase
       type: string
-    - description: The S3Tenant this account is bound to
+    - description: The S3Tenant bound to this account
       jsonPath: .status.boundTenant
       name: S3Tenant
       type: string
-    - description: The name of the tenant on the backend
+    - description: Name of the tenant on the backend
       jsonPath: .status.observedTenantBackendName
       name: Backend Name
       type: string
-    - description: Configured capacity of the tenant
+    - description: Storage quota of the tenant
       jsonPath: .status.quota.limit
       name: Capacity
       type: string
-    - description: Deletion policy for this tenant
+    - description: What happens to the backend tenant when its S3Tenant is deleted
       jsonPath: .status.tenantDeletionPolicy.policy
-      name: DeletionPolicy
+      name: Deletion Policy
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - description: When a retained account is deleted
+      jsonPath: .status.deletionTimestamp
+      name: Retain Until
+      priority: 1
       type: string
     - description: The StorageGrid this account belongs to
       jsonPath: .spec.storageGridRef.name
@@ -53,12 +57,12 @@ spec:
       type: string
     - description: StorageGrid account ID
       jsonPath: .status.tenantID
-      name: TenantID
+      name: Tenant ID
       priority: 1
       type: string
-    - description: The class of the tenant account
+    - description: The S3TenantClass of the account
       jsonPath: .status.s3EndpointConfig.s3TenantClassName
-      name: TenantClass
+      name: Class
       priority: 1
       type: string
     - description: S3 endpoint URL
@@ -66,9 +70,16 @@ spec:
       name: Endpoint
       priority: 1
       type: string
-    - jsonPath: .metadata.creationTimestamp
-      name: Age
-      type: date
+    - description: Why the account is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - description: Details of the Ready condition
+      jsonPath: .status.conditions[?(@.type=='Ready')].message
+      name: Message
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -523,7 +534,7 @@ spec:
               conditions:
                 description: |-
                   Conditions describe the current state of the account. Ready summarizes Synced,
-                  StorageGridReady and QuotaSufficient. Bound, Created, Retained, RetainThenDelete,
+                  StorageGridReady and QuotaSufficient. Bound, Created, Retained,
                   DeletionTimestampReached and Deleting describe the binding and deletion life cycle.
                 items:
                   description: Condition contains details for one aspect of the current
@@ -591,8 +602,8 @@ spec:
                 type: string
               deletionTimestamp:
                 description: |-
-                  DeletionTimestamp is when a retained account is due for deletion. Once reached, the
-                  account is deleted both in Kubernetes and on the backend.
+                  DeletionTimestamp is when a retained account is due for deletion (kubectl get -o wide
+                  shows it as Retain Until). Once reached, the account is deleted both in Kubernetes and on the backend.
                 format: date-time
                 type: string
               description:
@@ -622,23 +633,25 @@ spec:
               phase:
                 default: Pending
                 description: |-
-                  Phase is a short summary of the account's life cycle, for kubectl output.
-                  Tools should rely on conditions instead.
-                  - "Pending": the account has not been processed yet.
-                  - "Ready": the backend tenant exists and no S3Tenant is bound (available for claiming).
-                  - "Bound": the backend tenant exists and an S3Tenant is bound.
-                  - "Failed": the account is not ready; the Ready condition says why.
-                  - "RetainThenDelete": the S3Tenant was deleted; the account is kept until status.deletionTimestamp.
+                  Phase is a short summary of the account's life cycle, for kubectl output, like a
+                  PersistentVolume's. It does not say whether the account is usable: the Ready
+                  condition does. Tools should rely on conditions.
+                  - "Pending": the backend tenant is not created or imported yet.
+                  - "Available": the backend tenant exists and no S3Tenant is bound, so one can claim it.
+                    A retained account is Available until status.deletionTimestamp, if that is set.
+                  - "Bound": an S3Tenant is bound to the account.
                   - "Deleting": the account is being deleted; the Deleting condition says what it waits for.
-                  - "InProgress": reserved, not set by the current controller.
+                  Ready, Failed, RetainThenDelete and InProgress are no longer set; they stay allowed so
+                  an older operator version can still write the status.
                 enum:
                 - Pending
+                - Available
+                - Bound
+                - Deleting
                 - Ready
                 - Failed
-                - Deleting
-                - InProgress
                 - RetainThenDelete
-                - Bound
+                - InProgress
                 type: string
               quota:
                 description: Quota is the tenant's storage quota and current usage

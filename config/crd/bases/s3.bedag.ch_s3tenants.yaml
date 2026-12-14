@@ -18,19 +18,15 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - description: Whether the tenant is ready to use
+    - description: Whether the tenant is ready
       jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
-      type: string
-    - description: Why the tenant is (not) ready
-      jsonPath: .status.conditions[?(@.type=='Ready')].reason
-      name: Reason
       type: string
     - description: Binding phase of the tenant
       jsonPath: .status.phase
       name: Phase
       type: string
-    - description: Configured capacity of the tenant
+    - description: Storage quota of the tenant
       jsonPath: .status.quota.limit
       name: Capacity
       type: string
@@ -42,9 +38,12 @@ spec:
       jsonPath: .status.s3EndpointConfig.url
       name: Endpoint
       type: string
-    - description: The class of the tenant
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - description: The S3TenantClass of the tenant
       jsonPath: .status.s3EndpointConfig.s3TenantClassName
-      name: TenantClass
+      name: Class
       priority: 1
       type: string
     - description: The StorageGrid this tenant belongs to
@@ -52,14 +51,21 @@ spec:
       name: StorageGrid
       priority: 1
       type: string
-    - description: Bound S3TenantAccount
+    - description: The S3TenantAccount bound to this tenant
       jsonPath: .status.s3TenantAccountRef.name
       name: Account
       priority: 1
       type: string
-    - jsonPath: .metadata.creationTimestamp
-      name: Age
-      type: date
+    - description: Why the tenant is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - description: Details of the Ready condition
+      jsonPath: .status.conditions[?(@.type=='Ready')].message
+      name: Message
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:

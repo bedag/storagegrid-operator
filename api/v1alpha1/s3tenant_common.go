@@ -21,23 +21,27 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
+// Phase is the life cycle phase of an S3TenantAccount or S3Tenant. Like a PersistentVolume's
+// phase it tracks the binding, not health: the Ready condition says whether the resource is
+// usable right now.
 type Phase string
 
 const (
-	PhasePending          Phase = "Pending"
-	PhaseReady            Phase = "Ready"
-	PhaseFailed           Phase = "Failed"
-	PhaseDeleting         Phase = "Deleting"
-	PhaseInProgress       Phase = "InProgress"
-	PhaseRetainThenDelete Phase = "RetainThenDelete"
-	PhaseBound            Phase = "Bound"
+	// PhasePending means the backend tenant does not exist yet (account), or the tenant is
+	// not bound yet (S3Tenant).
+	PhasePending Phase = "Pending"
+	// PhaseAvailable means the account's backend tenant exists and no S3Tenant is bound, so
+	// one can claim it, like an Available PersistentVolume.
+	PhaseAvailable Phase = "Available"
+	// PhaseBound means the account and its S3Tenant are bound.
+	PhaseBound Phase = "Bound"
+	// PhaseDeleting means the resource is being deleted.
+	PhaseDeleting Phase = "Deleting"
 )
 
 // TenantPhases lists every phase the S3TenantAccount controller sets; the Phase enum marker on
 // S3TenantAccountStatus must allow each one.
-var TenantPhases = []Phase{
-	PhasePending, PhaseReady, PhaseFailed, PhaseDeleting, PhaseInProgress, PhaseRetainThenDelete, PhaseBound,
-}
+var TenantPhases = []Phase{PhasePending, PhaseAvailable, PhaseBound, PhaseDeleting}
 
 // S3TenantPhases lists every phase the S3Tenant controller sets; the Phase enum marker on
 // S3TenantStatus must allow each one. Like a PersistentVolumeClaim, an S3Tenant only reports

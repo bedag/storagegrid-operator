@@ -19,30 +19,27 @@ spec:
       jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
       type: string
-    - description: Why the access is (not) ready
-      jsonPath: .status.conditions[?(@.type=='Ready')].reason
-      name: Reason
-      type: string
-    - description: Current lifecycle phase
-      jsonPath: .status.phase
-      name: Phase
-      type: string
-    - description: The bucket this access belongs to
+    - description: The S3Bucket this access belongs to
       jsonPath: .spec.s3BucketRef.name
       name: Bucket
       type: string
-    - description: Name of the user-facing connection-details secret
+    - description: Connection-details Secret to mount in workloads
       jsonPath: .status.connectionDetailsSecretRef.name
-      name: ConnectionDetails
-      type: string
-    - description: S3 access key ID
-      jsonPath: .status.accessKeyId
-      name: AccessKeyID
-      priority: 1
+      name: Secret
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - description: Why the access is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - description: Details of the Ready condition
+      jsonPath: .status.conditions[?(@.type=='Ready')].message
+      name: Message
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -178,8 +175,9 @@ spec:
             description: S3AccessStatus defines the observed state of S3Access.
             properties:
               accessKeyId:
-                description: AccessKeyId is the access key ID of this access's S3
-                  user.
+                description: |-
+                  AccessKeyId is StorageGrid's ID of this access's S3 key pair, which the operator needs to
+                  replace the keys. It is not the S3 access key: that is in the credentials Secret.
                 type: string
               appliedPolicyRefs:
                 description: AppliedPolicyRefs lists the policies, with their versions,

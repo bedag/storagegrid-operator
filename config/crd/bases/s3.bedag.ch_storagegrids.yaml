@@ -22,26 +22,32 @@ spec:
       jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
       type: string
-    - description: Why the StorageGrid is (not) ready
-      jsonPath: .status.conditions[?(@.type=='Ready')].reason
-      name: Reason
-      type: string
     - description: Whether S3 Object Lock is enabled grid-wide
       jsonPath: .status.s3ObjectLockAvailable
-      name: ObjectLock
+      name: Object Lock
       type: boolean
-    - description: Deletion policy by default for tenants
+    - description: Default deletion policy for tenants
       jsonPath: .status.defaultTenantDeletionPolicy.policy
-      name: DeletionPolicy
+      name: Deletion Policy
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     - description: Management API endpoint
       jsonPath: .spec.managementEndpoint
       name: Endpoint
       priority: 1
       type: string
-    - jsonPath: .metadata.creationTimestamp
-      name: Age
-      type: date
+    - description: Why the StorageGrid is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - description: Details of the Ready condition
+      jsonPath: .status.conditions[?(@.type=='Ready')].message
+      name: Message
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:

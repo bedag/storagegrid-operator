@@ -52,7 +52,7 @@ StorageGrid (cluster)          connection + grid-wide defaults
 GlobalS3Policy (cluster) / S3Policy (ns)  reusable rule sets referenced by S3Access
 ```
 
-The PV/PVC split is the central design decision: **all backend interaction happens in the S3TenantAccount controller**, never in S3Tenant. S3Tenant only creates/claims/binds an account and mirrors its status. Accounts move through `PhaseReady` (unbound, claimable) → `PhaseBound` → `PhaseRetainThenDelete`/`PhaseDeleting`, with a deletion policy (`Delete` / `Retain` / `RetainThenDelete`) deciding what happens to the backend tenant.
+The PV/PVC split is the central design decision: **all backend interaction happens in the S3TenantAccount controller**, never in S3Tenant. S3Tenant only creates/claims/binds an account and mirrors its status. Like a PV, an account's phase tracks only the binding: `PhasePending` → `PhaseAvailable` (unbound, claimable) → `PhaseBound` → `PhaseDeleting`; health is the `Ready` condition. A deletion policy (`Delete` / `Retain` / `RetainThenDelete`) decides what happens to the backend tenant; a retained account is `Available` with a `Retained` condition, not a separate phase.
 
 Ownership of pre-existing backend resources is tracked differently per kind: **tenants** via metadata embedded in the StorageGrid tenant *description* (`managed_by`, `cr_uid`, …, since NetApp has no tenant tags); **buckets** via four `s3.bedag.ch/*` S3 bucket tags. Both import paths refuse to take over a resource owned by another CR unless forced.
 

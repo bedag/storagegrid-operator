@@ -150,7 +150,6 @@ func (r *StorageGridReconciler) doReconcile(ctx context.Context, rctx *sgReconci
 		return err
 	}
 	if rctx.DoReque {
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Finalizer updated")
 		return nil
 	}
 
@@ -159,7 +158,7 @@ func (r *StorageGridReconciler) doReconcile(ctx context.Context, rctx *sgReconci
 	// fetch credentials and initialize grid client.
 	err = r.initGridClient(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "GridClientInitFailed", fmt.Sprintf("Failed to connect to the management API; check the credentials secret and endpoint: %v", err))
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "ConnectionFailed", fmt.Sprintf("Failed to connect to the management API: %v", err))
 		// Check if it's a credentials issue or connection issue
 		if err.Error() != "" {
 			r.emitEvent(rctx, corev1.EventTypeWarning, EventGridConnectionFailed,
@@ -216,15 +215,15 @@ func (r *StorageGridReconciler) reconcileS3ObjectLockCapability(ctx context.Cont
 	available, err := grid.GetS3ObjectLockAvailable(ctx, rctx.GridClient)
 	if err != nil {
 		log.V(1).Info("Failed to probe S3 Object Lock capability, keeping previous value", "err", err.Error())
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionUnknown, "ProbeFailed", fmt.Sprintf("Failed to probe grid S3 Object Lock capability: %v", err))
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionUnknown, "ProbeFailed", fmt.Sprintf("Failed to check whether S3 Object Lock is enabled: %v", err))
 		return
 	}
 
 	rctx.SG.Status.S3ObjectLockAvailable = &available
 	if available {
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionTrue, "ComplianceEnabled", "S3 Object Lock is enabled grid-wide")
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionTrue, "ObjectLockEnabled", "S3 Object Lock is enabled grid-wide")
 	} else {
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionFalse, "ComplianceDisabled", "S3 Object Lock is not enabled grid-wide")
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionFalse, "ObjectLockDisabled", "S3 Object Lock is not enabled grid-wide")
 	}
 }
 
@@ -241,7 +240,7 @@ func (r *StorageGridReconciler) deriveReadiness(ctx context.Context, sg *s3v1alp
 	if summary.Status == metav1.ConditionTrue {
 		log.V(1).Info("StorageGrid is ready")
 		sg.Status.Ready = true
-		r.setCondition(sg, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "StorageGrid is reachable and healthy")
+		r.setCondition(sg, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonReady, "Grid is reachable and healthy")
 
 		return
 	}

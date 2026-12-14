@@ -96,16 +96,17 @@ type S3TenantStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName={"s3tnts","s3tnt"}
-// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the tenant is ready to use"
-// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the tenant is (not) ready"
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the tenant is ready"
 // +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase",description="Binding phase of the tenant"
-// +kubebuilder:printcolumn:name="Capacity",type="string",JSONPath=".status.quota.limit",description="Configured capacity of the tenant"
+// +kubebuilder:printcolumn:name="Capacity",type="string",JSONPath=".status.quota.limit",description="Storage quota of the tenant"
 // +kubebuilder:printcolumn:name="Used",type="string",JSONPath=".status.quota.used",description="Storage used by the tenant"
 // +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".status.s3EndpointConfig.url",description="S3 endpoint URL"
-// +kubebuilder:printcolumn:name="TenantClass",type="string",JSONPath=".status.s3EndpointConfig.s3TenantClassName",description="The class of the tenant",priority=1
-// +kubebuilder:printcolumn:name="StorageGrid",type="string",JSONPath=".spec.storageGridRef.name",description="The StorageGrid this tenant belongs to",priority=1
-// +kubebuilder:printcolumn:name="Account",type="string",JSONPath=".status.s3TenantAccountRef.name",description="Bound S3TenantAccount",priority=1
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
+// +kubebuilder:printcolumn:name="Class",type="string",JSONPath=".status.s3EndpointConfig.s3TenantClassName",description="The S3TenantClass of the tenant",priority=1
+// +kubebuilder:printcolumn:name="StorageGrid",type="string",JSONPath=".spec.storageGridRef.name",description="The StorageGrid this tenant belongs to",priority=1
+// +kubebuilder:printcolumn:name="Account",type="string",JSONPath=".status.s3TenantAccountRef.name",description="The S3TenantAccount bound to this tenant",priority=1
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the tenant is (not) ready",priority=1
+// +kubebuilder:printcolumn:name="Message",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].message",description="Details of the Ready condition",priority=1
 
 // S3Tenant is the Schema for the s3tenants API.
 type S3Tenant struct {

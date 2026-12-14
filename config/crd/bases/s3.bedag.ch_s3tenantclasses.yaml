@@ -21,30 +21,37 @@ spec:
       jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
       type: string
-    - description: Why the class is (not) ready
-      jsonPath: .status.conditions[?(@.type=='Ready')].reason
-      name: Reason
-      type: string
     - description: The StorageGrid this class belongs to
       jsonPath: .spec.storageGridRef.name
       name: StorageGrid
-      type: string
-    - description: Display name of the gateway endpoint in StorageGrid
-      jsonPath: .status.displayName
-      name: DisplayName
       type: string
     - description: S3 endpoint URL
       jsonPath: .status.s3EndpointConfig.url
       name: Endpoint
       type: string
-    - description: Whether only tenants of this class may use the backing gateway
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - description: Name of the gateway endpoint in StorageGrid
+      jsonPath: .status.displayName
+      name: Display Name
+      priority: 1
+      type: string
+    - description: Whether only tenants of this class may use the gateway endpoint
       jsonPath: .spec.enforce
       name: Enforce
       priority: 1
       type: boolean
-    - jsonPath: .metadata.creationTimestamp
-      name: Age
-      type: date
+    - description: Why the class is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - description: Details of the Ready condition
+      jsonPath: .status.conditions[?(@.type=='Ready')].message
+      name: Message
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:

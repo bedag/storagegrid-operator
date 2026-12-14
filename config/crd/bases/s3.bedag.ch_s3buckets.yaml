@@ -22,32 +22,27 @@ spec:
       jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
       type: string
-    - description: Why the bucket is (not) ready
-      jsonPath: .status.conditions[?(@.type=='Ready')].reason
-      name: Reason
-      type: string
-    - description: Current lifecycle phase
-      jsonPath: .status.phase
-      name: Phase
-      type: string
-    - description: The tenant the bucket belongs to
+    - description: The S3Tenant the bucket belongs to
       jsonPath: .spec.s3TenantRef.name
       name: Tenant
       type: string
-    - description: The name of the bucket on the backend
+    - description: Name of the bucket on the backend, for S3 clients
       jsonPath: .status.bucketName
-      name: BucketName
+      name: Bucket Name
       type: string
     - description: Number of objects in the bucket
       jsonPath: .status.bucketUsage.objectCount
       name: Objects
       type: integer
-    - description: Bytes stored in the bucket
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - description: Data stored in the bucket
       jsonPath: .status.bucketUsage.bytes
       name: Size
       priority: 1
       type: string
-    - description: The region of the bucket
+    - description: Region of the bucket
       jsonPath: .status.region
       name: Region
       priority: 1
@@ -57,9 +52,16 @@ spec:
       name: Endpoint
       priority: 1
       type: string
-    - jsonPath: .metadata.creationTimestamp
-      name: Age
-      type: date
+    - description: Why the bucket is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - description: Details of the Ready condition
+      jsonPath: .status.conditions[?(@.type=='Ready')].message
+      name: Message
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -334,8 +336,10 @@ spec:
             description: S3BucketStatus defines the observed state of S3Bucket.
             properties:
               accessKeyId:
-                description: AccessKeyId is the access key ID of the bucket's administrative
-                  S3 keypair.
+                description: |-
+                  AccessKeyId is StorageGrid's ID of the bucket's administrative S3 key pair, which the
+                  operator needs to replace the keys. It is not the S3 access key: that is in the Secret
+                  named by s3AdminKeysSecretRef.
                 type: string
               bucketName:
                 description: |-

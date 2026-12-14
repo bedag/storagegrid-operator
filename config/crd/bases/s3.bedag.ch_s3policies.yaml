@@ -18,13 +18,9 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - description: Whether the policy has been successfully rendered
+    - description: Whether the policy is ready
       jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
-      type: string
-    - description: Why the policy is (not) ready
-      jsonPath: .status.conditions[?(@.type=='Ready')].reason
-      name: Reason
       type: string
     - description: Policy version
       jsonPath: .spec.version
@@ -33,6 +29,16 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - description: Why the policy is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - description: Details of the Ready condition
+      jsonPath: .status.conditions[?(@.type=='Ready')].message
+      name: Message
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:

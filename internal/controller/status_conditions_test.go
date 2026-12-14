@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -77,9 +78,9 @@ var _ = Describe("S3Tenant status", func() {
 		}
 		return a
 	}
-	accountReady := condition(s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "", 1)
-	gridDown := condition(s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "StorageGridNotReady", "StorageGridReady: StorageGrid sg is not ready", 1)
-	overQuota := condition(s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "QuotaExceeded", "QuotaSufficient: Quota exceeded: used 2Gi is more than configured limit 1Gi", 1)
+	accountReady := condition(s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonReady, "", 1)
+	gridDown := condition(s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "StorageGridNotReady", "StorageGrid sg is not ready", 1)
+	overQuota := condition(s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "QuotaExceeded", "Quota exceeded: 2Gi of 1Gi used", 1)
 
 	It("is Ready once it is Synced, Bound and its account is ready", func() {
 		tenant := liveTenant(
@@ -91,22 +92,22 @@ var _ = Describe("S3Tenant status", func() {
 
 		ready := meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeReady)
 		Expect(ready.Status).To(Equal(metav1.ConditionTrue))
-		Expect(ready.Reason).To(Equal(s3v1alpha1.ReasonAvailable))
+		Expect(ready.Reason).To(Equal(s3v1alpha1.ReasonReady))
 		Expect(tenant.Status.Phase).To(Equal(s3v1alpha1.PhaseBound))
 	})
 
 	It("is Pending, and says why, while it is not bound", func() {
 		tenant := liveTenant(
-			condition(s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "AccountBindingPending", "", 2),
-			condition(s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "AccountBindingPending", "Waiting for S3TenantAccount a to be provisioned and bound", 2),
-			condition(s3v1alpha1.ConditionTypeAccountReady, metav1.ConditionUnknown, "AccountBindingPending", "", 2),
+			condition(s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "WaitingForAccount", "", 2),
+			condition(s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "WaitingForAccount", "Waiting for S3TenantAccount a to be provisioned", 2),
+			condition(s3v1alpha1.ConditionTypeAccountReady, metav1.ConditionUnknown, "WaitingForAccount", "", 2),
 		)
 		newTenantReconciler(tenant).deriveReadiness(ctx, tenant)
 
 		ready := meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeReady)
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-		Expect(ready.Reason).To(Equal("AccountBindingPending"))
-		Expect(ready.Message).To(HavePrefix("Bound: Waiting for S3TenantAccount a"))
+		Expect(ready.Reason).To(Equal("WaitingForAccount"))
+		Expect(ready.Message).To(Equal("Waiting for S3TenantAccount a to be provisioned"))
 		Expect(tenant.Status.Phase).To(Equal(s3v1alpha1.PhasePending))
 	})
 
@@ -138,29 +139,28 @@ var _ = Describe("S3Tenant status", func() {
 
 		It("is not bound, and does not warn, while the account is still being provisioned", func() {
 			// The account binds before it provisions: Bound=True, but no credentials yet.
-			provisioning := account(s3v1alpha1.PhaseFailed, false,
+			provisioning := account(s3v1alpha1.PhasePending, false,
 				condition(s3v1alpha1.ConditionTypeBound, metav1.ConditionTrue, "S3TenantBound", "", 1))
 			recorder, bound, accountReadyCond := report(liveTenant(), provisioning)
 
 			Expect(bound.Status).To(Equal(metav1.ConditionFalse))
-			Expect(bound.Reason).To(Equal("AccountBindingPending"))
+			Expect(bound.Reason).To(Equal("WaitingForAccount"))
 			Expect(accountReadyCond.Status).To(Equal(metav1.ConditionUnknown))
 			Expect(recorder.Events).To(BeEmpty())
 		})
 
 		It("stays bound when its account is not ready, and names the cause without the account's message", func() {
-			recorder, bound, accountReadyCond := report(liveTenant(), account(s3v1alpha1.PhaseFailed, true, gridDown))
+			recorder, bound, accountReadyCond := report(liveTenant(), account(s3v1alpha1.PhaseBound, true, gridDown))
 
 			Expect(bound.Status).To(Equal(metav1.ConditionTrue))
 			Expect(accountReadyCond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(accountReadyCond.Reason).To(Equal("StorageGridNotReady"))
-			Expect(accountReadyCond.Message).To(ContainSubstring("ask a platform administrator"))
-			Expect(accountReadyCond.Message).NotTo(ContainSubstring("StorageGrid sg"))
+			Expect(accountReadyCond.Message).To(Equal("S3TenantAccount acct is not ready"))
 			Expect(recorder.Events).To(HaveLen(1))
 		})
 
 		It("tells the user how to resolve an exceeded quota", func() {
-			_, bound, accountReadyCond := report(liveTenant(), account(s3v1alpha1.PhaseFailed, true, overQuota))
+			_, bound, accountReadyCond := report(liveTenant(), account(s3v1alpha1.PhaseBound, true, overQuota))
 
 			Expect(bound.Status).To(Equal(metav1.ConditionTrue))
 			Expect(accountReadyCond.Reason).To(Equal("QuotaExceeded"))
@@ -179,7 +179,7 @@ var _ = Describe("S3Tenant status", func() {
 			Expect(meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.LegacyConditionTypePending)).To(BeNil())
 			Expect(meta.IsStatusConditionTrue(tenant.Status.Conditions, s3v1alpha1.ConditionTypeSynced)).To(BeTrue())
 
-			recorder, _, _ := report(tenant, account(s3v1alpha1.PhaseFailed, true, gridDown))
+			recorder, _, _ := report(tenant, account(s3v1alpha1.PhaseBound, true, gridDown))
 			Expect(recorder.Events).To(BeEmpty())
 		})
 	})
@@ -204,7 +204,7 @@ var _ = Describe("S3Tenant status", func() {
 		Expect(meta.IsStatusConditionTrue(tenant.Status.Conditions, s3v1alpha1.ConditionTypeReady)).To(BeTrue())
 		configurationSynced := meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeConfigurationSynced)
 		Expect(configurationSynced.Status).To(Equal(metav1.ConditionFalse))
-		Expect(configurationSynced.Reason).To(Equal("ConfigurationPending"))
+		Expect(configurationSynced.Reason).To(Equal("WaitingForAccount"))
 		Expect(tenant.Status.Phase).To(Equal(s3v1alpha1.PhaseBound))
 	})
 
@@ -229,23 +229,24 @@ var _ = Describe("S3Tenant status", func() {
 		It("is False while the account has not reconciled the updated spec yet", func() {
 			c := configurationSynced(boundAccount(4, 3), true)
 			Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			Expect(c.Reason).To(Equal("ConfigurationPending"))
+			Expect(c.Reason).To(Equal("WaitingForAccount"))
 		})
 
 		It("is False while the spec has not been handed to the account", func() {
 			c := configurationSynced(boundAccount(3, 3), false)
 			Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			Expect(c.Message).To(ContainSubstring("pick up"))
+			Expect(c.Message).To(Equal("Waiting for S3TenantAccount acct to apply the spec"))
 		})
 
 		It("is Unknown while the account is not bound", func() {
 			c := configurationSynced(account(s3v1alpha1.PhasePending, false), true)
 			Expect(c.Status).To(Equal(metav1.ConditionUnknown))
-			Expect(c.Reason).To(Equal("AccountBindingPending"))
+			Expect(c.Reason).To(Equal("WaitingForAccount"))
 		})
 
 		It("is Unknown while the bound account is not ready", func() {
-			c := configurationSynced(account(s3v1alpha1.PhaseFailed, true, gridDown), true)
+			// The phase only tracks the binding: a bound account can be not ready.
+			c := configurationSynced(account(s3v1alpha1.PhaseBound, true, gridDown), true)
 			Expect(c.Status).To(Equal(metav1.ConditionUnknown))
 			Expect(c.Reason).To(Equal("AccountNotReady"))
 		})
@@ -278,42 +279,93 @@ var _ = Describe("S3Tenant status", func() {
 var _ = Describe("S3TenantAccount status", func() {
 	ctx := context.Background()
 
-	It("names the failing dependency in Ready", func() {
+	It("stays Bound and names the failing dependency in Ready", func() {
 		account := &s3v1alpha1.S3TenantAccount{
 			ObjectMeta: metav1.ObjectMeta{Name: "acct", Generation: 1},
 			Status: s3v1alpha1.S3TenantAccountStatus{Conditions: []metav1.Condition{
-				condition(s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "StorageGridNotReady", "Waiting for StorageGrid sg", 1),
+				condition(s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "StorageGridNotReady", "StorageGrid sg is not ready", 1),
 				condition(s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionFalse, "StorageGridNotReady", "StorageGrid sg is not ready", 1),
 				condition(s3v1alpha1.ConditionTypeQuotaSufficient, metav1.ConditionTrue, "QuotaSufficient", "", 1),
+				condition(s3v1alpha1.ConditionTypeCreated, metav1.ConditionTrue, "TenantCreated", "", 1),
+				condition(s3v1alpha1.ConditionTypeBound, metav1.ConditionTrue, "S3TenantBound", "", 1),
 			}},
 		}
 		rctx := &accountReconcileContext{Account: account}
 		statusAccountReconciler().derivePhase(ctx, rctx)
 
-		Expect(account.Status.Phase).To(Equal(s3v1alpha1.PhaseFailed))
+		Expect(account.Status.Phase).To(Equal(s3v1alpha1.PhaseBound), "the phase tracks the binding, not health")
 		ready := meta.FindStatusCondition(account.Status.Conditions, s3v1alpha1.ConditionTypeReady)
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 		Expect(ready.Reason).To(Equal("StorageGridNotReady"))
-		Expect(ready.Message).To(ContainSubstring("StorageGridReady: StorageGrid sg is not ready"))
+		Expect(ready.Message).To(Equal("StorageGrid sg is not ready"))
 	})
 
-	It("is Ready and available for claiming when unbound", func() {
+	It("is Available to claim when unbound", func() {
 		account := &s3v1alpha1.S3TenantAccount{
 			ObjectMeta: metav1.ObjectMeta{Name: "acct", Generation: 1},
 			Status: s3v1alpha1.S3TenantAccountStatus{Conditions: []metav1.Condition{
 				condition(s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "", 1),
 				condition(s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionTrue, "StorageGridReady", "", 1),
 				condition(s3v1alpha1.ConditionTypeQuotaSufficient, metav1.ConditionTrue, "QuotaSufficient", "", 1),
+				condition(s3v1alpha1.ConditionTypeCreated, metav1.ConditionTrue, "TenantCreated", "", 1),
 				condition(s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "Unbound", "", 1),
 			}},
 		}
 		rctx := &accountReconcileContext{Account: account}
 		statusAccountReconciler().derivePhase(ctx, rctx)
 
-		Expect(account.Status.Phase).To(Equal(s3v1alpha1.PhaseReady))
+		Expect(account.Status.Phase).To(Equal(s3v1alpha1.PhaseAvailable))
 		ready := meta.FindStatusCondition(account.Status.Conditions, s3v1alpha1.ConditionTypeReady)
 		Expect(ready.Status).To(Equal(metav1.ConditionTrue))
-		Expect(ready.Reason).To(Equal(s3v1alpha1.ReasonAvailable))
+		Expect(ready.Reason).To(Equal(s3v1alpha1.ReasonReady))
+		Expect(ready.Message).To(Equal("Available to claim"))
+	})
+
+	It("is Pending until the backend tenant exists", func() {
+		account := &s3v1alpha1.S3TenantAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: "acct", Generation: 1},
+			Status: s3v1alpha1.S3TenantAccountStatus{Conditions: []metav1.Condition{
+				condition(s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "CreateFailed", "Failed to create tenant: boom", 1),
+				condition(s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "Unbound", "", 1),
+			}},
+		}
+		rctx := &accountReconcileContext{Account: account}
+		statusAccountReconciler().derivePhase(ctx, rctx)
+
+		Expect(account.Status.Phase).To(Equal(s3v1alpha1.PhasePending))
+		Expect(meta.FindStatusCondition(account.Status.Conditions, s3v1alpha1.ConditionTypeReady).Reason).To(Equal("CreateFailed"))
+	})
+
+	It("shows when a retained account is deleted, in RFC 3339, also for a condition an older version wrote", func() {
+		deadline := metav1.NewTime(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC))
+		account := &s3v1alpha1.S3TenantAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: "acct", Generation: 1},
+			Status: s3v1alpha1.S3TenantAccountStatus{
+				DeletionTimestamp: &deadline,
+				Conditions: []metav1.Condition{
+					condition(s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "", 1),
+					condition(s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionTrue, "StorageGridReady", "", 1),
+					condition(s3v1alpha1.ConditionTypeQuotaSufficient, metav1.ConditionTrue, "QuotaSufficient", "", 1),
+					condition(s3v1alpha1.ConditionTypeCreated, metav1.ConditionTrue, "TenantCreated", "", 1),
+					condition(s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, "S3TenantDeleted", "", 1),
+					// What an older version wrote, monotonic clock reading included.
+					condition(s3v1alpha1.LegacyConditionTypeRetainThenDelete, metav1.ConditionTrue, "TenantRetainThenDelete",
+						"The S3Tenant was deleted; the account is retained until 2030-01-02 03:04:05 +0000 UTC m=+605854.1, then deleted", 1),
+				},
+			},
+		}
+		kube.MigrateConditions(&account.Status.Conditions, accountConditionRenames, s3v1alpha1.LegacyConditionTypes...)
+		rctx := &accountReconcileContext{Account: account}
+		statusAccountReconciler().derivePhase(ctx, rctx)
+
+		Expect(account.Status.Phase).To(Equal(s3v1alpha1.PhaseAvailable), "retention is not a phase")
+		Expect(meta.FindStatusCondition(account.Status.Conditions, s3v1alpha1.LegacyConditionTypeRetainThenDelete)).To(BeNil())
+		retained := meta.FindStatusCondition(account.Status.Conditions, s3v1alpha1.ConditionTypeRetained)
+		Expect(retained.Reason).To(Equal("RetainThenDelete"))
+		Expect(retained.Message).To(Equal("Retained until 2030-01-02T03:04:05Z, then deleted"))
+		ready := meta.FindStatusCondition(account.Status.Conditions, s3v1alpha1.ConditionTypeReady)
+		Expect(ready.Message).To(Equal("Available to claim until 2030-01-02T03:04:05Z"))
+		Expect(rctx.RequeAfter.Duration).To(BeNumerically(">", 0), "reconciled again when the deletion is due")
 	})
 })
 
@@ -390,7 +442,7 @@ var _ = Describe("S3Bucket waits for its S3Tenant", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"},
 			Status: s3v1alpha1.S3TenantStatus{
 				Phase:      s3v1alpha1.PhasePending,
-				Conditions: []metav1.Condition{{Type: s3v1alpha1.ConditionTypeBound, Status: status, Reason: "AccountBindingPending"}},
+				Conditions: []metav1.Condition{{Type: s3v1alpha1.ConditionTypeBound, Status: status, Reason: "WaitingForAccount"}},
 			},
 		}
 	}

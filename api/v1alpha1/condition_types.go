@@ -112,17 +112,15 @@ const (
 	// timing live in S3Bucket.status.drainStatus; this condition carries the state.
 	ConditionTypeDraining = "Draining"
 
-	// ConditionTypeRetained is set on an S3TenantAccount whose S3Tenant was deleted under
-	// the Retain policy. The account phase is derived from it, so its name must never change.
+	// ConditionTypeRetained is set on an S3TenantAccount whose S3Tenant was deleted under the
+	// Retain or RetainThenDelete policy; its reason is the policy. Under RetainThenDelete the
+	// account is deleted at status.deletionTimestamp unless an S3Tenant claims it first.
+	// The controller schedules that deletion from it, so its name must never change.
 	ConditionTypeRetained = "Retained"
 
-	// ConditionTypeRetainThenDelete is set on an S3TenantAccount whose S3Tenant was deleted
-	// under the RetainThenDelete policy, until status.deletionTimestamp is reached. The
-	// account phase is derived from it, so its name must never change.
-	ConditionTypeRetainThenDelete = "RetainThenDelete"
-
-	// ConditionTypeDeletionTimestampReached is set once a retained S3TenantAccount is due
-	// for deletion. A stuck deletion is retried from it, so its name must never change.
+	// ConditionTypeDeletionTimestampReached is set once an S3TenantAccount whose S3Tenant was
+	// deleted is due for deletion. A stuck deletion is retried from it, so its name must
+	// never change.
 	ConditionTypeDeletionTimestampReached = "DeletionTimestampReached"
 )
 
@@ -137,6 +135,9 @@ const (
 	LegacyConditionTypeBackingResourceReady = "BackingResourceReady"
 	// LegacyConditionTypePending was merged into ConditionTypeBound on an S3Tenant.
 	LegacyConditionTypePending = "Pending"
+	// LegacyConditionTypeRetainThenDelete was merged into ConditionTypeRetained on an
+	// S3TenantAccount: a condition type names a state, the policy is its reason.
+	LegacyConditionTypeRetainThenDelete = "RetainThenDelete"
 )
 
 // LegacyConditionTypes lists the legacy types every kind drops on reconcile.
@@ -149,8 +150,8 @@ var LegacyConditionTypes = []string{
 // Condition reasons shared by every kind. Kind-specific reasons are written inline at the
 // place the condition is set; they are CamelCase and name the cause, not the step.
 const (
-	// ReasonAvailable is the reason of a Ready condition that is True.
-	ReasonAvailable = "Available"
+	// ReasonReady is the reason of a Ready condition that is True.
+	ReasonReady = "Ready"
 	// ReasonReconcileSucceeded is the reason of a Synced condition that is True.
 	ReasonReconcileSucceeded = "ReconcileSucceeded"
 	// ReasonDeleting is the fallback reason of Ready while a resource terminates.

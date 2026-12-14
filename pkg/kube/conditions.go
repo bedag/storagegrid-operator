@@ -18,7 +18,6 @@ package kube
 
 import (
 	"fmt"
-	"strings"
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -172,18 +171,14 @@ type Summary struct {
 	// Reason is the reason of the first False condition or, when there is none, of the
 	// first unmet one, so it can be shown in a kubectl printer column. Empty when True.
 	Reason string
-	// Message lists every unmet condition as "<Type>: <message>", joined by "; ".
-	// Empty when True.
+	// Message is the message of the condition Reason comes from, so Ready reads as one
+	// short sentence; kubectl describe lists the other conditions. Empty when True.
 	Message string
 }
 
 // Summarize derives a summary from the checked conditions.
 func Summarize(conditions []metav1.Condition, generation int64, checks ...ReadinessCheck) Summary {
-	var (
-		parts                    []string
-		falseReason, otherReason string
-		foundFalse, foundUnmet   bool
-	)
+	var firstFalse, firstUnmet *Summary
 
 	for _, check := range checks {
 		if IsConditionMet(conditions, generation, check) {
@@ -191,21 +186,19 @@ func Summarize(conditions []metav1.Condition, generation int64, checks ...Readin
 		}
 
 		status, reason, message := describeUnmet(meta.FindStatusCondition(conditions, check.Type), generation, check)
-		parts = append(parts, fmt.Sprintf("%s: %s", check.Type, message))
-
 		switch {
-		case status == metav1.ConditionFalse && !foundFalse:
-			foundFalse, falseReason = true, reason
-		case status != metav1.ConditionFalse && !foundUnmet:
-			foundUnmet, otherReason = true, reason
+		case status == metav1.ConditionFalse && firstFalse == nil:
+			firstFalse = &Summary{Status: metav1.ConditionFalse, Reason: reason, Message: message}
+		case status != metav1.ConditionFalse && firstUnmet == nil:
+			firstUnmet = &Summary{Status: metav1.ConditionUnknown, Reason: reason, Message: message}
 		}
 	}
 
 	switch {
-	case foundFalse:
-		return Summary{Status: metav1.ConditionFalse, Reason: falseReason, Message: strings.Join(parts, "; ")}
-	case foundUnmet:
-		return Summary{Status: metav1.ConditionUnknown, Reason: otherReason, Message: strings.Join(parts, "; ")}
+	case firstFalse != nil:
+		return *firstFalse
+	case firstUnmet != nil:
+		return *firstUnmet
 	default:
 		return Summary{Status: metav1.ConditionTrue}
 	}
@@ -216,9 +209,9 @@ func Summarize(conditions []metav1.Condition, generation int64, checks ...Readin
 func describeUnmet(condition *metav1.Condition, generation int64, check ReadinessCheck) (metav1.ConditionStatus, string, string) {
 	switch {
 	case condition == nil:
-		return metav1.ConditionUnknown, ReasonReconciling, "not reported yet"
+		return metav1.ConditionUnknown, ReasonReconciling, "Reconciling"
 	case !check.AllowStale && condition.ObservedGeneration != generation:
-		return metav1.ConditionUnknown, ReasonReconciling, fmt.Sprintf("not yet reported for generation %d", generation)
+		return metav1.ConditionUnknown, ReasonReconciling, fmt.Sprintf("Reconciling generation %d", generation)
 	}
 
 	status := metav1.ConditionUnknown

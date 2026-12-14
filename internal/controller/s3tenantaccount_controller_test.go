@@ -169,7 +169,7 @@ var _ = Describe("S3TenantAccount unbinding from a deleted S3Tenant", func() {
 		}
 		for _, t := range []string{
 			s3v1alpha1.ConditionTypeSynced, s3v1alpha1.ConditionTypeStorageGridReady,
-			s3v1alpha1.ConditionTypeQuotaSufficient, s3v1alpha1.ConditionTypeBound,
+			s3v1alpha1.ConditionTypeQuotaSufficient, s3v1alpha1.ConditionTypeBound, s3v1alpha1.ConditionTypeCreated,
 		} {
 			meta.SetStatusCondition(&account.Status.Conditions, metav1.Condition{
 				Type: t, Status: metav1.ConditionTrue, Reason: "Ok", ObservedGeneration: account.Generation,
@@ -183,13 +183,16 @@ var _ = Describe("S3TenantAccount unbinding from a deleted S3Tenant", func() {
 		rctx := &accountReconcileContext{Account: account, S3Tenant: &s3v1alpha1.S3Tenant{}}
 		Expect(r.reconcileS3TenantReference(ctx, rctx)).To(Succeed())
 		r.derivePhase(ctx, rctx)
-		Expect(account.Status.Phase).To(Equal(s3v1alpha1.PhaseRetainThenDelete))
+		Expect(account.Status.Phase).To(Equal(s3v1alpha1.PhaseAvailable))
+		retained := meta.FindStatusCondition(account.Status.Conditions, s3v1alpha1.ConditionTypeRetained)
+		Expect(retained).NotTo(BeNil())
+		Expect(retained.Reason).To(Equal("RetainThenDelete"))
 
 		Expect(k8sClient.Status().Patch(ctx, account, client.MergeFrom(statusBase))).To(Succeed())
 
 		stored := &s3v1alpha1.S3TenantAccount{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(account), stored)).To(Succeed())
-		Expect(stored.Status.Phase).To(Equal(s3v1alpha1.PhaseRetainThenDelete))
+		Expect(stored.Status.Phase).To(Equal(s3v1alpha1.PhaseAvailable))
 		Expect(stored.Status.BoundTenant).To(BeEmpty())
 		Expect(stored.Status.DeletionTimestamp).NotTo(BeNil())
 		Expect(meta.IsStatusConditionFalse(stored.Status.Conditions, s3v1alpha1.ConditionTypeBound)).To(BeTrue())

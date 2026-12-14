@@ -49,7 +49,8 @@ func TestSummarizeFalseWinsOverUnknown(t *testing.T) {
 	if summary.Reason != "StorageGridNotReady" {
 		t.Errorf("reason = %q, want the reason of the first False condition", summary.Reason)
 	}
-	want := "QuotaSufficient: not yet reported for generation 2; StorageGridReady: StorageGrid sg is not ready; Bound: not reported yet"
+	// The message is that of the condition the reason comes from, not a list of every blocker.
+	want := "StorageGrid sg is not ready"
 	if summary.Message != want {
 		t.Errorf("message = %q, want %q", summary.Message, want)
 	}
@@ -62,12 +63,12 @@ func TestSummarizeUnknownWhenNothingIsFalse(t *testing.T) {
 	}
 
 	stale := Summarize(conditions, 2, ReadinessCheck{Type: "Synced"})
-	if stale.Status != metav1.ConditionUnknown || stale.Reason != ReasonReconciling {
-		t.Errorf("stale condition: got %q/%q, want Unknown/%s", stale.Status, stale.Reason, ReasonReconciling)
+	if stale.Status != metav1.ConditionUnknown || stale.Reason != ReasonReconciling || stale.Message != "Reconciling generation 2" {
+		t.Errorf("stale condition: got %+v, want Unknown/%s for generation 2", stale, ReasonReconciling)
 	}
 
 	unknown := Summarize(conditions, 2, ReadinessCheck{Type: "Probe"})
-	if unknown.Status != metav1.ConditionUnknown || unknown.Reason != "ProbeFailed" || unknown.Message != "Probe: timeout" {
+	if unknown.Status != metav1.ConditionUnknown || unknown.Reason != "ProbeFailed" || unknown.Message != "timeout" {
 		t.Errorf("unknown condition: got %+v", unknown)
 	}
 

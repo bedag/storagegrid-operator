@@ -44,7 +44,7 @@ func TestS3AccessWaitsForUnboundTenant(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"},
 		Status: s3v1alpha1.S3TenantStatus{
 			Phase:      s3v1alpha1.PhasePending,
-			Conditions: []metav1.Condition{{Type: s3v1alpha1.ConditionTypeBound, Status: metav1.ConditionFalse, Reason: "AccountBindingPending"}},
+			Conditions: []metav1.Condition{{Type: s3v1alpha1.ConditionTypeBound, Status: metav1.ConditionFalse, Reason: "WaitingForAccount"}},
 		},
 	}
 	bucket := &s3v1alpha1.S3Bucket{

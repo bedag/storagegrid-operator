@@ -118,7 +118,9 @@ type S3BucketSpec struct {
 
 // S3BucketStatus defines the observed state of S3Bucket.
 type S3BucketStatus struct {
-	// AccessKeyId is the access key ID of the bucket's administrative S3 keypair.
+	// AccessKeyId is StorageGrid's ID of the bucket's administrative S3 key pair, which the
+	// operator needs to replace the keys. It is not the S3 access key: that is in the Secret
+	// named by s3AdminKeysSecretRef.
 	// +optional
 	AccessKeyId string `json:"accessKeyId,omitempty"`
 
@@ -365,15 +367,15 @@ type BucketDrainStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName={"s3bus","s3bu"}
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the bucket is ready"
-// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the bucket is (not) ready"
-// +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase",description="Current lifecycle phase"
-// +kubebuilder:printcolumn:name="Tenant",type="string",JSONPath=".spec.s3TenantRef.name",description="The tenant the bucket belongs to"
-// +kubebuilder:printcolumn:name="BucketName",type="string",JSONPath=".status.bucketName",description="The name of the bucket on the backend"
+// +kubebuilder:printcolumn:name="Tenant",type="string",JSONPath=".spec.s3TenantRef.name",description="The S3Tenant the bucket belongs to"
+// +kubebuilder:printcolumn:name="Bucket Name",type="string",JSONPath=".status.bucketName",description="Name of the bucket on the backend, for S3 clients"
 // +kubebuilder:printcolumn:name="Objects",type="integer",JSONPath=".status.bucketUsage.objectCount",description="Number of objects in the bucket"
-// +kubebuilder:printcolumn:name="Size",type="string",JSONPath=".status.bucketUsage.bytes",description="Bytes stored in the bucket",priority=1
-// +kubebuilder:printcolumn:name="Region",type="string",JSONPath=".status.region",description="The region of the bucket",priority=1
-// +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".status.s3EndpointConfig.url",description="S3 endpoint URL",priority=1
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
+// +kubebuilder:printcolumn:name="Size",type="string",JSONPath=".status.bucketUsage.bytes",description="Data stored in the bucket",priority=1
+// +kubebuilder:printcolumn:name="Region",type="string",JSONPath=".status.region",description="Region of the bucket",priority=1
+// +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".status.s3EndpointConfig.url",description="S3 endpoint URL",priority=1
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the bucket is (not) ready",priority=1
+// +kubebuilder:printcolumn:name="Message",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].message",description="Details of the Ready condition",priority=1
 
 // S3Bucket is the Schema for the s3buckets API.
 type S3Bucket struct {

@@ -158,7 +158,6 @@ func (r *S3TenantClassReconciler) doReconcile(ctx context.Context, rctx *s3Tenan
 		return err
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Finalizer updated")
 		return nil
 	}
 
@@ -171,31 +170,34 @@ func (r *S3TenantClassReconciler) doReconcile(ctx context.Context, rctx *s3Tenan
 
 	// ensure owner reference is set to the storageGrid.
 	if err := ctrl.SetControllerReference(rctx.StorageGrid, rctx.S3TenantClass, r.Scheme); err != nil {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "OwnerReferenceFailed", fmt.Sprintf("Failed to set owner reference for S3TenantClass to StorageGrid: %s", err.Error()))
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "OwnerReferenceFailed", fmt.Sprintf("Failed to set the owner reference: %s", err.Error()))
 		return err
 	}
 
 	// check if the grid is operative.
 	err = r.reconcileGridReadiness(ctx, rctx.StorageGrid)
 	if err != nil {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionFalse, "StorageGridNotReady", fmt.Sprintf("StorageGrid %s is not ready", rctx.StorageGrid.Name))
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "StorageGridNotReady", fmt.Sprintf("Waiting for StorageGrid %s: %v", rctx.StorageGrid.Name, err))
+		message := fmt.Sprintf("StorageGrid %s is not ready", rctx.StorageGrid.Name)
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionFalse, "StorageGridNotReady", message)
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "StorageGridNotReady", message)
 		return err
 	}
 
+	previousGrid := meta.FindStatusCondition(rctx.S3TenantClass.Status.Conditions, s3v1alpha1.ConditionTypeStorageGridReady)
+	reconnected := previousGrid != nil && previousGrid.Status == metav1.ConditionFalse && previousGrid.Reason == "ConnectionFailed"
 	err = r.initGridClient(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionFalse, "StorageGridNotReady", fmt.Sprintf("Failed to connect to StorageGrid %s although it reports ready; check its credentials secret: %v", rctx.StorageGrid.Name, err))
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "GridClientInitFailed", fmt.Sprintf("Failed to connect to the StorageGrid management API: %v", err))
+		message := fmt.Sprintf("Failed to connect to StorageGrid %s: %v", rctx.StorageGrid.Name, err)
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionFalse, "ConnectionFailed", message)
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "ConnectionFailed", message)
 		r.emitEvent(rctx, corev1.EventTypeWarning, EventBackendConnectionFailed,
 			fmt.Sprintf("Failed to connect to StorageGrid backend: %v", err))
 		return err
 	}
-	r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionTrue, "StorageGridReady", fmt.Sprintf("StorageGrid %s is ready and reachable", rctx.StorageGrid.Name))
+	r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionTrue, "StorageGridReady", fmt.Sprintf("StorageGrid %s is ready", rctx.StorageGrid.Name))
 
-	// Check if we're recovering from a connection failure
-	backendCondition := meta.FindStatusCondition(rctx.S3TenantClass.Status.Conditions, s3v1alpha1.ConditionTypeStorageGridReady)
-	if backendCondition != nil && backendCondition.Status == metav1.ConditionFalse && backendCondition.Reason == "StorageGridNotReady" {
+	// Report recovering from a connection failure.
+	if reconnected {
 		r.emitEvent(rctx, corev1.EventTypeNormal, EventBackendConnectionRestored,
 			fmt.Sprintf("Successfully connected to StorageGrid %s", rctx.StorageGrid.Name))
 	}
@@ -203,7 +205,7 @@ func (r *S3TenantClassReconciler) doReconcile(ctx context.Context, rctx *s3Tenan
 	// cache the details from the tenantclass within the grid client.
 	err = r.fetchFromBackend(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "GatewayFetchFailed", fmt.Sprintf("Failed to read gateway endpoint %s from StorageGrid: %v", rctx.S3TenantClass.Spec.BackingID, err))
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "GatewayFetchFailed", fmt.Sprintf("Failed to read gateway endpoint %s: %v", rctx.S3TenantClass.Spec.BackingID, err))
 		r.emitEvent(rctx, corev1.EventTypeWarning, EventGatewayFetchFailed,
 			fmt.Sprintf("Failed to fetch gateway %s: %v", rctx.S3TenantClass.Spec.BackingID, err))
 		return err
@@ -237,7 +239,7 @@ func (r *S3TenantClassReconciler) deriveReadiness(ctx context.Context, tenantCla
 	summary := kube.Summarize(tenantClass.Status.Conditions, tenantClass.GetGeneration(), tenantClassReadinessChecks...)
 	if summary.Status == metav1.ConditionTrue {
 		log.V(1).Info("S3TenantClass is ready")
-		r.setCondition(tenantClass, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "Gateway endpoint is available to tenants")
+		r.setCondition(tenantClass, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonReady, "Gateway endpoint is available to tenants")
 
 		return
 	}

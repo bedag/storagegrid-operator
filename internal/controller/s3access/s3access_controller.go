@@ -170,7 +170,7 @@ func (r *S3AccessReconciler) doReconcile(ctx context.Context, rctx *s3AccessReco
 
 	// Reconcile secret references early (set default name in status, handle renames).
 	if err := r.reconcileSecretRefs(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "SecretReferenceFailed", fmt.Sprintf("Failed to resolve the credentials secret: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "SecretReferenceFailed", fmt.Sprintf("Failed to resolve the credentials Secret: %v", err))
 		return err
 	}
 
@@ -189,12 +189,14 @@ func (r *S3AccessReconciler) doReconcile(ctx context.Context, rctx *s3AccessReco
 		rctx.RequeueAfter = s3v1alpha1.TenantWaitPollInterval
 		return nil
 	}
+	tenantName := rctx.S3Bucket.Spec.S3TenantRef.Name
 	if err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "TenantNotReady", err.Error())
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse, "TenantNotReady", fmt.Sprintf("The bucket's S3Tenant cannot serve requests: %v", err))
+		message := fmt.Sprintf("Failed to connect to S3Tenant %s: %v", tenantName, err)
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "TenantConnectionFailed", message)
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionFalse, "TenantConnectionFailed", message)
 		return err
 	}
-	r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionTrue, "TenantReady", "The bucket's S3Tenant is ready")
+	r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeTenantReady, metav1.ConditionTrue, "TenantReady", fmt.Sprintf("S3Tenant %s is ready", tenantName))
 
 	// Handle finalizer and deletion
 	if err := r.reconcileFinalizerAndDelete(ctx, rctx); err != nil {
@@ -202,7 +204,6 @@ func (r *S3AccessReconciler) doReconcile(ctx context.Context, rctx *s3AccessReco
 		return err
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Finalizer updated")
 		return nil
 	}
 
@@ -228,7 +229,7 @@ func (r *S3AccessReconciler) doReconcile(ctx context.Context, rctx *s3AccessReco
 	// Create user and group if they don't exist.
 	// We run this everytime to ensure that the user get recreated, if it was deleted manually from the backend.
 	if err := r.reconcileUserAndAccessKeys(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "UserFailed", fmt.Sprintf("Failed to reconcile the S3 user and access keys: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "UserFailed", fmt.Sprintf("Failed to update the S3 user and access keys: %v", err))
 		return err
 	}
 
@@ -247,7 +248,7 @@ func (r *S3AccessReconciler) doReconcile(ctx context.Context, rctx *s3AccessReco
 
 	// Reconcile credentials secret (raw keypair, the operator's source of truth).
 	if err := r.reconcileSecret(ctx, rctx); err != nil {
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "SecretFailed", fmt.Sprintf("Failed to reconcile the credentials secret: %v", err))
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "SecretFailed", fmt.Sprintf("Failed to update the credentials Secret: %v", err))
 		return err
 	}
 
@@ -255,6 +256,7 @@ func (r *S3AccessReconciler) doReconcile(ctx context.Context, rctx *s3AccessReco
 	// projection of the credentials secret + bucket info; non-fatal on failure.
 	if err := r.reconcileConnectionDetails(ctx, rctx); err != nil {
 		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "ConnectionDetailsFailed", err.Error())
+		return nil
 	}
 
 	// Reconciliation completed successfully.
@@ -538,7 +540,7 @@ func (r *S3AccessReconciler) reconcileTenantClient(ctx context.Context, rctx *s3
 	// that is itself being deleted - this runs before the finalizer step, so refusing here
 	// would stop the S3Access from ever removing its backend user.
 	if !s3Tenant.CanServeBackendOperations(!rctx.S3Access.DeletionTimestamp.IsZero()) {
-		message := fmt.Sprintf("Waiting for S3Tenant %s to be bound to its S3TenantAccount", s3Tenant.Name)
+		message := fmt.Sprintf("Waiting for S3Tenant %s to be bound", s3Tenant.Name)
 		if !s3Tenant.DeletionTimestamp.IsZero() {
 			message = fmt.Sprintf("S3Tenant %s is being deleted", s3Tenant.Name)
 		}
@@ -732,7 +734,7 @@ func (r *S3AccessReconciler) deriveReadiness(ctx context.Context, rctx *s3Access
 	if synced && tenantReady {
 		log.V(1).Info("S3Access is ready")
 		rctx.S3Access.Status.Phase = s3v1alpha1.S3AccessPhaseReady
-		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonAvailable, "S3 user and credentials are ready")
+		r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonReady, "S3 user and credentials are ready")
 
 		return
 	}
@@ -884,8 +886,8 @@ func (r *S3AccessReconciler) reconcileConnectionDetailsApply(ctx context.Context
 	changed, err := kube.ReconcileOwnedSecret(ctx, r.Client, rctx.S3Access.Namespace, desiredSecretName, data, rctx.S3Access)
 	if err != nil {
 		if errors.Is(err, kube.ErrSecretNotOwned) {
-			msg := fmt.Sprintf("Secret %s/%s exists and is not owned by this S3Access; refusing to overwrite. Set spec.connectionDetails.destinationSecret to a different name or remove the foreign secret.",
-				rctx.S3Access.Namespace, desiredSecretName)
+			msg := fmt.Sprintf("Secret %s belongs to someone else; set spec.connectionDetails.destinationSecret or delete that Secret",
+				desiredSecretName)
 			r.setCondition(rctx.S3Access, s3v1alpha1.ConditionTypeOwnershipConflict, metav1.ConditionTrue, "ConnectionDetailsConflict", msg)
 			r.Recorder.Event(rctx.S3Access, corev1.EventTypeWarning, parentctrl.EventOwnershipConflict, msg)
 			return nil

@@ -333,11 +333,12 @@ type StorageGridUsage struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName={"sg","sgs"}
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status",description="Whether the StorageGrid is ready"
-// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the StorageGrid is (not) ready"
-// +kubebuilder:printcolumn:name="ObjectLock",type="boolean",JSONPath=".status.s3ObjectLockAvailable",description="Whether S3 Object Lock is enabled grid-wide"
-// +kubebuilder:printcolumn:name="DeletionPolicy",type="string",JSONPath=".status.defaultTenantDeletionPolicy.policy",description="Deletion policy by default for tenants"
-// +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".spec.managementEndpoint",description="Management API endpoint",priority=1
+// +kubebuilder:printcolumn:name="Object Lock",type="boolean",JSONPath=".status.s3ObjectLockAvailable",description="Whether S3 Object Lock is enabled grid-wide"
+// +kubebuilder:printcolumn:name="Deletion Policy",type="string",JSONPath=".status.defaultTenantDeletionPolicy.policy",description="Default deletion policy for tenants"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
+// +kubebuilder:printcolumn:name="Endpoint",type="string",JSONPath=".spec.managementEndpoint",description="Management API endpoint",priority=1
+// +kubebuilder:printcolumn:name="Reason",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].reason",description="Why the StorageGrid is (not) ready",priority=1
+// +kubebuilder:printcolumn:name="Message",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].message",description="Details of the Ready condition",priority=1
 
 // StorageGrid is the Schema for the storagegrids API.
 type StorageGrid struct {

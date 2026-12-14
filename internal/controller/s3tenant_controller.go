@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	s3v1alpha1 "github.com/bedag/storagegrid-operator/api/v1alpha1"
+	"github.com/bedag/storagegrid-operator/pkg/kube"
 )
 
 // S3TenantReconciler reconciles a S3Tenant object.
@@ -58,6 +59,12 @@ type tenantReconcileContext struct {
 	ObjectUpdated bool
 	// track if we need to requeue the reconciliation loop.
 	DoRequeue bool
+	// previousBound is the Bound condition as this loop found it, before any step rewrote
+	// it. A step that cannot reach the account does not unbind a bound tenant.
+	previousBound *metav1.Condition
+	// previousAccountReady is the AccountReady condition as this loop found it. Used to
+	// emit the AccountNotReady event only when entering that state.
+	previousAccountReady *metav1.Condition
 	// RequeAfter schedules a bounded requeue for an expected wait (for example a
 	// deletion blocked on linked buckets). Waiting is not a failure, so it must not be
 	// signaled by returning an error: controller-runtime discards the Result whenever
@@ -80,6 +87,15 @@ const (
 // +kubebuilder:rbac:groups=s3.bedag.ch,resources=s3tenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups=s3.bedag.ch,resources=s3tenantaccounts,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+
+// tenantConditionRenames carries the condition types older operator versions set over to the
+// current ones, so the first reconcile after an upgrade derives phases and event gates from
+// the same state.
+// AccountReady keeps its name and meaning; BackingResourceReady and Pending are recomputed
+// into Bound.
+var tenantConditionRenames = []kube.ConditionRename{
+	{From: s3v1alpha1.LegacyConditionTypeReconcileSucceeded, To: s3v1alpha1.ConditionTypeSynced},
+}
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to.
 // move the current state of the cluster closer to the desired state.
@@ -108,10 +124,15 @@ func (r *S3TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	statusBase := s3Tenant.DeepCopy()
+
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&s3Tenant.Status.Conditions, tenantConditionRenames, s3v1alpha1.LegacyConditionTypes...)
+
 	err := r.doReconcile(ctx, rctx)
 
 	// use conditions to derive the readiness state.
 	r.deriveReadiness(ctx, rctx.S3Tenant)
+	rctx.S3Tenant.Status.ObservedGeneration = rctx.S3Tenant.Generation
 
 	// update the annotations if they were updated.
 	// needs to be done before the status is updated because we lose the annotations otherwise.
@@ -134,8 +155,9 @@ func (r *S3TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		rctx.S3Tenant.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	// Due to condition tracking status always needs to be updated.
-	if updateErr := r.Status().Patch(ctx, rctx.S3Tenant, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.S3Tenant, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -153,82 +175,91 @@ func (r *S3TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 }
 
 func (r *S3TenantReconciler) doReconcile(ctx context.Context, rctx *tenantReconcileContext) (err error) {
+	if previous := meta.FindStatusCondition(rctx.S3Tenant.Status.Conditions, s3v1alpha1.ConditionTypeBound); previous != nil {
+		rctx.previousBound = previous.DeepCopy()
+	}
+	if previous := meta.FindStatusCondition(rctx.S3Tenant.Status.Conditions, s3v1alpha1.ConditionTypeAccountReady); previous != nil {
+		rctx.previousAccountReady = previous.DeepCopy()
+	}
+
+	// synced turns false when a step fails without stopping the reconcile, so the closing
+	// Synced=True does not hide that failure.
+	synced := true
+
 	// ensure the backing account exists or create it if necessary.
-	err = r.reconcileTenantAccountReference(ctx, rctx)
-	if err != nil {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "TenantAccountError", fmt.Sprintf("Failed to reconcile tenant account: %s", err.Error()))
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse, "TenantAccountBindingError", fmt.Sprintf("S3Tenant Account %s not ready", rctx.Account.Name))
+	referenceErr := r.reconcileTenantAccountReference(ctx, rctx)
+	if referenceErr != nil {
+		message := fmt.Sprintf("Failed to get the S3TenantAccount: %s", referenceErr.Error())
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "AccountReferenceFailed", message)
+		r.reportNotBound(rctx, "AccountReferenceFailed", message)
+		synced = false
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse, "TenantAccountBindingPending", "S3Tenant Account is being created, requeuing")
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "TenantAccountBindingPending", "S3Tenant Account is being created, requeuing")
+		message := "Waiting for the S3TenantAccount to be provisioned"
+		if rctx.Account.Name != "" {
+			message = fmt.Sprintf("Waiting for S3TenantAccount %s to be provisioned", rctx.Account.Name)
+		}
+		r.reportNotBound(rctx, "WaitingForAccount", message)
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "WaitingForAccount", message)
 		return nil // requeue to ensure the account is created
 	}
 
 	err = ctrl.SetControllerReference(rctx.Account, rctx.S3Tenant, r.Scheme)
 	if err != nil {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "OwnerReferenceError", fmt.Sprintf("Failed to set owner reference: %s", err.Error()))
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "OwnerReferenceFailed", fmt.Sprintf("Failed to set the owner reference: %s", err.Error()))
+		synced = false
 	}
 
-	// update the tenantAccountSpec if needed.
+	// copy the status from the account to the tenant and report the binding. This runs on
+	// every loop, a spec hand-off included, so Bound and AccountReady stay current. Without
+	// a resolved account there is nothing to report from.
+	if referenceErr == nil {
+		r.reconcileTenantAccountStatus(ctx, rctx)
+	}
+
+	// update the tenantAccountSpec if needed. A hand-off does not touch the binding:
+	// ConfigurationSynced reports the change in flight.
 	err = r.reconcileTenantAccountSpec(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "TenantAccountSpecUpdateFailed", fmt.Sprintf("Failed to reconcile tenant account spec: %s", err.Error()))
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse, "TenantAccountSpecUpdateFailed", fmt.Sprintf("Failed to update S3TenantAccount spec: %s", err.Error()))
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "AccountUpdateFailed", fmt.Sprintf("Failed to update S3TenantAccount %s: %s", rctx.Account.Name, err.Error()))
+		synced = false
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse, "TenantAccountSpecUpdatePending", "S3Tenant Account spec is being updated, requeuing")
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "TenantAccountSpecUpdatePending", "S3Tenant Account spec is being updated, requeuing")
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypePending, metav1.ConditionTrue, "TenantAccountSpecUpdatePending", "S3Tenant Account spec is being updated, requeuing")
+		pending := fmt.Sprintf("Waiting for S3TenantAccount %s to apply the spec", rctx.Account.Name)
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, "WaitingForAccount", pending)
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionFalse, "WaitingForAccount", pending)
 		return nil // requeue to ensure the spec is updated
 	}
-	r.setCondition(rctx.S3Tenant, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionTrue, "TenantAccountReady", fmt.Sprintf("S3Tenant Account %s is ready for storage operations", rctx.Account.Name))
 
-	// Check if account was just bound or configuration was applied
-	if rctx.Account.Status.Phase == s3v1alpha1.PhaseBound {
-		accountBoundCondition := meta.FindStatusCondition(rctx.S3Tenant.Status.Conditions, s3v1alpha1.ContitionTypeBackingResourceReady)
-		if accountBoundCondition == nil || accountBoundCondition.Status != metav1.ConditionTrue {
-			r.emitEvent(rctx, corev1.EventTypeNormal, EventAccountBound,
-				fmt.Sprintf("Successfully bound to S3TenantAccount %s", rctx.Account.Name))
-		}
-
-		// Check if configuration is synced
-		if equality.Semantic.DeepEqual(rctx.S3Tenant.Spec.CommonTenantSpec, rctx.Account.Spec.CommonTenantSpec) {
-			r.emitEvent(rctx, corev1.EventTypeNormal, EventConfigurationApplied,
-				"S3TenantAccount has successfully applied all configuration changes")
-			r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionTrue,
-				"Synced", "Configuration is synchronized with S3TenantAccount")
-			rctx.S3Tenant.Status.ObservedGeneration = rctx.S3Tenant.Generation
-		} else {
-			r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionFalse,
-				"Pending", "Configuration changes pending")
-		}
+	specHandedOver := equality.Semantic.DeepEqual(rctx.S3Tenant.Spec.CommonTenantSpec, rctx.Account.Spec.CommonTenantSpec)
+	if accountServing(rctx.Account) && specHandedOver {
+		r.emitEvent(rctx, corev1.EventTypeNormal, EventConfigurationApplied,
+			"S3TenantAccount has successfully applied all configuration changes")
 	}
+	r.reportConfigurationSynced(rctx, specHandedOver)
 
 	// certain annotations need to be set on the tenantAccount.
 	err = r.reconcileTenantAnnotations(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "TenantAccountAnnotationUpdateFailed", fmt.Sprintf("Failed to reconcile tenant account annotations: %s", err.Error()))
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "AccountAnnotationsFailed", fmt.Sprintf("Failed to update the S3TenantAccount annotations: %s", err.Error()))
+		synced = false
 	}
 
 	// ensure the owner reference is set correctly.
 	if err := ctrl.SetControllerReference(rctx.Account, rctx.S3Tenant, r.Scheme); err != nil {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "OwnerReferenceSetFailed", fmt.Sprintf("Failed to set owner reference for S3Tenant to backing S3TenantAccount: %s", err.Error()))
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "OwnerReferenceFailed", fmt.Sprintf("Failed to set the owner reference: %s", err.Error()))
+		synced = false
 	}
-
-	// copy the status from the account to the tenant.
-	r.reconcileTenantAccountStatus(ctx, rctx)
 
 	// examine DeletionTimestamp to determine if object is under deletion.
 	// contrary to other resources we can only now safely handle deletion because we need to ensure that the status of the account is in sync
 	// before we can safely delete the tenant.
 	err = r.reconcileFinalizerAndDlelete(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "ReconcileFailed", fmt.Sprintf("Failed to reconcile delete or finalizer %s", err.Error()))
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "FinalizerFailed", fmt.Sprintf("Failed to finalize: %s", err.Error()))
 		return err
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "FinalizerReconcileSucceeded", "Finalizer and deletion timestamp reconciled successfully, requeuing")
 		return nil
 	}
 	if rctx.RequeAfter.Duration > 0 {
@@ -239,35 +270,88 @@ func (r *S3TenantReconciler) doReconcile(ctx context.Context, rctx *tenantReconc
 	// get all the buckets linked to this tenant.
 	err = r.reconcileLinkedBuckets(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "ReconcileFailed", fmt.Sprintf("Failed to reconcile linked buckets: %s", err.Error()))
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "LinkedBucketsFailed", fmt.Sprintf("Failed to list the linked S3Buckets: %s", err.Error()))
+		synced = false
 	}
 
-	// reconciliation ran successfully.
-	r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "ReconcileSucceeded", "Reconciliation completed successfully")
+	if synced {
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Reconciliation succeeded")
+	}
 
 	// Emit ready event if tenant is now fully ready and this is a state transition
-	if rctx.Account.Status.Phase == s3v1alpha1.PhaseBound && rctx.S3Tenant.Status.Phase == "Bound" {
+	if accountServing(rctx.Account) {
 		r.emitEvent(rctx, corev1.EventTypeNormal, EventTenantReady,
 			fmt.Sprintf("S3Tenant is ready for storage operations with %d linked bucket(s)", len(rctx.S3Tenant.Status.LinkedBuckets)))
-	} else if rctx.S3Tenant.Status.Phase != "Bound" {
+	} else {
 		r.emitEvent(rctx, corev1.EventTypeNormal, EventTenantNotReady,
-			fmt.Sprintf("S3Tenant is not ready (phase: %s)", rctx.S3Tenant.Status.Phase))
+			fmt.Sprintf("S3Tenant is not ready (account phase: %s)", rctx.Account.Status.Phase))
 	}
 
 	return nil
 }
 
 func (r *S3TenantReconciler) setCondition(s3Tenant *s3v1alpha1.S3Tenant, condType string, status metav1.ConditionStatus, reason string, message string) {
-	// add or update with given condition.
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: s3Tenant.GetGeneration(),
+	kube.SetCondition(&s3Tenant.Status.Conditions, s3Tenant.GetGeneration(), condType, status, reason, message)
+}
+
+// reportNotBound reports why the tenant is not bound yet. A tenant that is already bound
+// stays bound: a step that cannot reach its account in one loop does not end the binding,
+// and the tenant's S3Buckets and S3Accesses wait whenever Bound is not True.
+func (r *S3TenantReconciler) reportNotBound(rctx *tenantReconcileContext, reason, message string) {
+	if previous := rctx.previousBound; previous != nil && previous.Status == metav1.ConditionTrue {
+		return
 	}
 
-	meta.SetStatusCondition(&s3Tenant.Status.Conditions, condition)
+	r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse, reason, message)
+}
+
+// accountBindingHolds reports whether the tenant is bound to its account: the account says
+// it is bound, and it has provisioned the backend tenant and its credentials. The account
+// binds before it provisions, and records the S3 admin key ID only after both credential
+// Secrets exist. Whether the account is ready right now is up to AccountReady.
+func accountBindingHolds(rctx *tenantReconcileContext) bool {
+	return meta.IsStatusConditionTrue(rctx.Account.Status.Conditions, s3v1alpha1.ConditionTypeBound) &&
+		rctx.Account.Status.S3AdminAccessKeyId != ""
+}
+
+// accountServing reports whether the account is bound and ready. Its phase only tracks the
+// binding, so readiness comes from its Ready condition.
+func accountServing(account *s3v1alpha1.S3TenantAccount) bool {
+	return account.Status.Phase == s3v1alpha1.PhaseBound &&
+		meta.IsStatusConditionTrue(account.Status.Conditions, s3v1alpha1.ConditionTypeReady)
+}
+
+// reportConfigurationSynced reports whether the bound S3TenantAccount has applied the
+// tenant's current spec. Only the outcome is mirrored: the account's own messages can carry
+// backend details meant for platform administrators.
+func (r *S3TenantReconciler) reportConfigurationSynced(rctx *tenantReconcileContext, specHandedOver bool) {
+	account := rctx.Account
+	waiting := fmt.Sprintf("Waiting for S3TenantAccount %s to apply the spec", account.Name)
+
+	switch {
+	case !specHandedOver:
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionFalse, "WaitingForAccount", waiting)
+	case !accountBindingHolds(rctx):
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionUnknown,
+			"WaitingForAccount", fmt.Sprintf("S3TenantAccount %s is not bound yet", account.Name))
+	case !accountServing(account):
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionUnknown,
+			"AccountNotReady", fmt.Sprintf("S3TenantAccount %s is not ready", account.Name))
+	case account.Status.ObservedGeneration != account.Generation:
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionFalse, "WaitingForAccount", waiting)
+	default:
+		// A ready account that observed its current generation reconciled it without error:
+		// its Ready condition requires Synced to be True for that generation.
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeConfigurationSynced, metav1.ConditionTrue,
+			"ConfigurationApplied", fmt.Sprintf("S3TenantAccount %s applied the spec", account.Name))
+	}
+}
+
+// tenantReadinessChecks are the conditions that must all be True for an S3Tenant to be Ready.
+var tenantReadinessChecks = []kube.ReadinessCheck{
+	{Type: s3v1alpha1.ConditionTypeSynced},
+	{Type: s3v1alpha1.ConditionTypeBound},
+	{Type: s3v1alpha1.ConditionTypeAccountReady},
 }
 
 func (r *S3TenantReconciler) deriveReadiness(ctx context.Context, s3Tenant *s3v1alpha1.S3Tenant) {
@@ -280,126 +364,31 @@ func (r *S3TenantReconciler) deriveReadiness(ctx context.Context, s3Tenant *s3v1
 		log.V(1).Info("S3Tenant is being deleted")
 		s3Tenant.Status.Phase = s3v1alpha1.PhaseDeleting
 
-		message := "Deletion in progress"
+		reason, message := s3v1alpha1.ReasonDeleting, "Deletion in progress"
 		if deleting := meta.FindStatusCondition(s3Tenant.Status.Conditions, s3v1alpha1.ConditionTypeDeleting); deleting != nil {
-			message = deleting.Message
+			reason, message = deleting.Reason, deleting.Message
 		}
-		r.setCondition(s3Tenant, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "Deleting", message)
+		r.setCondition(s3Tenant, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, reason, message)
 
 		return
 	}
 
-	// all of these conditions need to be be in state true for this method to return true.
-	reconciliation := false
-	backendReady := false
-	backendPending := false
-	accountReady := false
-
-	// message that will show on the ready condition.
-	message := ""
-
-	// get the reconciliation condition of the current generation.
-	reconcileCondition := meta.FindStatusCondition(s3Tenant.Status.Conditions, s3v1alpha1.ConditionTypeReconcileSucceeded)
-	if reconcileCondition != nil {
-		// check if the condition is from the current generation.
-		if reconcileCondition.ObservedGeneration == s3Tenant.GetGeneration() {
-			// if the condition is true, we can assume the reconciliation was successful.
-			if reconcileCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Reconciliation succeeded")
-				message += "Reconciliation succeeded"
-
-				// set the reconciliation state to true.
-				reconciliation = true
-			} else {
-				log.V(1).Info("Reconciliation failed somewhere, overall ready state is false")
-				message += "Reconciliation failed"
-			}
-		} else {
-			log.V(1).Info("Reconciliation condition is not from the current generation, overall ready state is false")
-			message += "Reconciliation condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Reconciliation condition not found, overall ready state is false")
-		message += "Reconciliation condition not found"
+	// The phase reports the binding; whether the account is usable is up to Ready.
+	s3Tenant.Status.Phase = s3v1alpha1.PhasePending
+	if meta.IsStatusConditionTrue(s3Tenant.Status.Conditions, s3v1alpha1.ConditionTypeBound) {
+		s3Tenant.Status.Phase = s3v1alpha1.PhaseBound
 	}
 
-	// check whether the backing resource is ready.
-	backendCondition := meta.FindStatusCondition(s3Tenant.Status.Conditions, s3v1alpha1.ContitionTypeBackingResourceReady)
-	// we can directly translate the state of the condition to our variable.
-	if backendCondition != nil {
-		if backendCondition.ObservedGeneration == s3Tenant.GetGeneration() {
-			if backendCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Backing resource is ready")
-				message += ", Backing resource is ready"
-				backendReady = true
-			} else {
-				log.V(1).Info("Backing resource is not ready")
-				message += ", Backing resource is not ready"
-			}
-		} else {
-			log.V(1).Info("Backing resource condition is not from the current generation, overall ready state is false")
-			message += ", Backing resource condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Backing resource condition not found, overall ready state is false")
-		message += ", Backing resource condition not found"
-	}
-
-	// check whether the pending condition is set.
-	pendingCondition := meta.FindStatusCondition(s3Tenant.Status.Conditions, s3v1alpha1.ConditionTypePending)
-	if pendingCondition != nil {
-		if pendingCondition.ObservedGeneration == s3Tenant.GetGeneration() {
-			if pendingCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Backing resource is pending")
-				message += ", Backing resource is pending"
-				backendPending = true
-			} else {
-				log.V(1).Info("Backing resource is not pending")
-				message = strings.TrimSuffix(message, ", Backing resource is pending")
-			}
-		} else {
-			log.V(1).Info("Pending condition is not from the current generation, will be ignored")
-			message += ", Pending condition is not from the current generation. We're assuming it's ready"
-		}
-	} else {
-		log.V(1).Info("Pending condition not found, backend should be ready")
-		message = strings.TrimSuffix(message, ", Backing resource is pending")
-	}
-
-	// check whether the account is ready.
-	accountCondition := meta.FindStatusCondition(s3Tenant.Status.Conditions, s3v1alpha1.ConditionTypeAccountReady)
-	if accountCondition != nil {
-		if accountCondition.ObservedGeneration == s3Tenant.GetGeneration() {
-			if accountCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("S3TenantAccount is ready")
-				message += ", Account is ready"
-				accountReady = true
-			} else {
-				log.V(1).Info("S3TenantAccount is not ready")
-				message += ", Account is not ready"
-			}
-		} else {
-			log.V(1).Info("Account condition is not from the current generation, overall ready state is false")
-			message += ", Account condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Account condition not found, overall ready state is false")
-		message += ", Account condition not found"
-	}
-
-	if reconciliation && backendReady && !backendPending && accountReady {
+	summary := kube.Summarize(s3Tenant.Status.Conditions, s3Tenant.GetGeneration(), tenantReadinessChecks...)
+	if summary.Status == metav1.ConditionTrue {
 		log.V(1).Info("S3Tenant is ready")
-		s3Tenant.Status.Phase = s3v1alpha1.PhaseBound
-		r.setCondition(s3Tenant, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, "S3TenantReady", message)
-	} else if reconciliation && backendReady && backendPending {
-		log.V(1).Info("S3Tenant is almost ready, you can perform storage operations, but some background tasks are still running")
-		s3Tenant.Status.Phase = s3v1alpha1.PhaseBound
-		r.setCondition(s3Tenant, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "S3TenantPending", message)
-	} else {
-		log.V(1).Info("S3Tenant is not ready")
-		s3Tenant.Status.Phase = s3v1alpha1.PhaseBound
-		r.setCondition(s3Tenant, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "S3TenantNotReady", message)
+		r.setCondition(s3Tenant, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonReady, "Ready for buckets")
+
+		return
 	}
+
+	log.V(1).Info("S3Tenant is not ready", "status", summary.Status, "reason", summary.Reason, "message", summary.Message)
+	r.setCondition(s3Tenant, s3v1alpha1.ConditionTypeReady, summary.Status, summary.Reason, summary.Message)
 }
 
 func (r *S3TenantReconciler) reconcileTenantAccountReference(ctx context.Context, rctx *tenantReconcileContext) (err error) {
@@ -650,7 +639,9 @@ func (r *S3TenantReconciler) reconcileTenantAccountSpec(ctx context.Context, rct
 func (r *S3TenantReconciler) reconcileTenantAccountStatus(ctx context.Context, rctx *tenantReconcileContext) {
 	log := log.FromContext(ctx)
 
-	// Always copy status from account to tenant, regardless of account phase
+	// Always mirror the user-facing part of the account status, regardless of account phase.
+	// Account life cycle details (backend name, deletion policy, root credentials) stay on
+	// the cluster-scoped S3TenantAccount.
 	if !equality.Semantic.DeepEqual(rctx.S3Tenant.Status.CommonTenantStatus, rctx.Account.Status.CommonTenantStatus) {
 		log.V(1).Info("S3TenantAccount status changed, updating S3Tenant status")
 		rctx.S3Tenant.Status.CommonTenantStatus = rctx.Account.Status.CommonTenantStatus
@@ -658,27 +649,47 @@ func (r *S3TenantReconciler) reconcileTenantAccountStatus(ctx context.Context, r
 		log.V(1).Info("S3TenantAccount status did not change, no update needed for S3Tenant status")
 	}
 
-	// Set AccountReady condition based on account phase
-	previous := meta.FindStatusCondition(rctx.S3Tenant.Status.Conditions, s3v1alpha1.ConditionTypeAccountReady)
-	if rctx.Account.Status.Phase == s3v1alpha1.PhaseBound {
-		log.V(1).Info("S3TenantAccount is bound and ready")
+	if !accountBindingHolds(rctx) {
+		log.V(1).Info("S3TenantAccount is not bound yet", "phase", rctx.Account.Status.Phase)
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionFalse,
+			"WaitingForAccount", fmt.Sprintf("Waiting for S3TenantAccount %s to be provisioned", rctx.Account.Name))
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeAccountReady, metav1.ConditionUnknown,
+			"WaitingForAccount", fmt.Sprintf("S3TenantAccount %s is not bound yet", rctx.Account.Name))
+
+		return
+	}
+
+	r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionTrue,
+		"AccountBound", fmt.Sprintf("Bound to S3TenantAccount %s", rctx.Account.Name))
+	r.reportAccountReady(rctx)
+}
+
+// reportAccountReady reports whether the bound account is usable. It mirrors the account's
+// Ready status and reason, not its message, which can carry backend details meant for
+// platform administrators.
+func (r *S3TenantReconciler) reportAccountReady(rctx *tenantReconcileContext) {
+	account := rctx.Account
+	ready := meta.FindStatusCondition(account.Status.Conditions, s3v1alpha1.ConditionTypeReady)
+
+	switch {
+	case ready == nil || ready.Status == metav1.ConditionUnknown:
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeAccountReady, metav1.ConditionUnknown,
+			"Reconciling", fmt.Sprintf("Waiting for S3TenantAccount %s to report readiness", account.Name))
+	case ready.Status == metav1.ConditionTrue:
 		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeAccountReady, metav1.ConditionTrue,
-			"AccountReady", fmt.Sprintf("S3TenantAccount %s is ready", rctx.Account.Name))
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypePending, metav1.ConditionFalse,
-			"TenantAccountReady", fmt.Sprintf("S3TenantAccount %s is ready", rctx.Account.Name))
-	} else {
-		log.V(1).Info("S3TenantAccount is not bound", "phase", rctx.Account.Status.Phase)
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeAccountReady, metav1.ConditionFalse,
-			"AccountNotReady", fmt.Sprintf("S3TenantAccount %s is in phase %s", rctx.Account.Name, rctx.Account.Status.Phase))
-		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypePending, metav1.ConditionTrue,
-			"TenantAccountNotPhaseBound", fmt.Sprintf("S3TenantAccount %s is still in state %s", rctx.Account.Name, rctx.Account.Status.Phase))
+			"AccountReady", fmt.Sprintf("S3TenantAccount %s is ready", account.Name))
+	default:
+		message := fmt.Sprintf("S3TenantAccount %s is not ready", account.Name)
+		if ready.Reason == "QuotaExceeded" { // the user can resolve this one
+			message = "Quota exceeded: raise spec.storageQuota or delete data"
+		}
+		r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeAccountReady, metav1.ConditionFalse, ready.Reason, message)
 
 		// Emit only on entry. This runs before the finalizer step, so a tenant whose deletion
-		// is blocked reaches it on every poll - every 30s now that waits are bounded, rather
-		// than every ~17m under the old backoff.
-		if previous == nil || previous.Status != metav1.ConditionFalse {
+		// is blocked reaches it on every poll.
+		if previous := rctx.previousAccountReady; previous == nil || previous.Status != metav1.ConditionFalse {
 			r.emitEvent(rctx, corev1.EventTypeWarning, EventAccountNotReady,
-				fmt.Sprintf("S3TenantAccount %s is not ready (current phase: %s)", rctx.Account.Name, rctx.Account.Status.Phase))
+				fmt.Sprintf("S3TenantAccount %s is not ready (%s)", account.Name, ready.Reason))
 		}
 	}
 }
@@ -742,15 +753,14 @@ func (r *S3TenantReconciler) finalize(ctx context.Context, rctx *tenantReconcile
 	// as soon as the last bucket disappears; this interval is only a backstop.
 	if len(rctx.S3Tenant.Status.LinkedBuckets) > 0 {
 		r.waitForDeletion(ctx, rctx, "WaitingForBuckets",
-			fmt.Sprintf("Waiting for %d linked S3Bucket(s) to be deleted: [%s]",
-				len(rctx.S3Tenant.Status.LinkedBuckets), strings.Join(rctx.S3Tenant.Status.LinkedBuckets, ", ")))
+			fmt.Sprintf("Waiting for S3Buckets to be deleted: %s", strings.Join(rctx.S3Tenant.Status.LinkedBuckets, ", ")))
 		return nil
 	}
 
 	// Additionally check backend bucket count for manually-created buckets (unless opted out).
 	if !ignoreUnmanaged && rctx.S3Tenant.Status.TenantUsage.BucketCount > 0 {
 		r.waitForDeletion(ctx, rctx, "WaitingForBuckets",
-			fmt.Sprintf("Backend still reports %d bucket(s). Delete them, or set annotation %s=true to ignore unmanaged buckets",
+			fmt.Sprintf("Unmanaged buckets remain on the backend (%d); delete them or set annotation %s=true",
 				rctx.S3Tenant.Status.TenantUsage.BucketCount, s3v1alpha1.AnnotationIgnoreUnmanagedBuckets))
 		return nil
 	}
@@ -766,7 +776,7 @@ func (r *S3TenantReconciler) finalize(ctx context.Context, rctx *tenantReconcile
 }
 
 // waitForDeletion records that deletion is blocked on a precondition and schedules a
-// bounded requeue. It deliberately leaves ConditionTypeReconcileSucceeded true: waiting
+// bounded requeue. It deliberately leaves ConditionTypeSynced true: waiting
 // for linked buckets is expected progress, not a reconciliation failure, and reporting it
 // as a failure is what previously made a normal deletion look broken.
 //
@@ -783,7 +793,7 @@ func (r *S3TenantReconciler) waitForDeletion(ctx context.Context, rctx *tenantRe
 	}
 
 	r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeDeleting, metav1.ConditionTrue, reason, message)
-	r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, reason, message)
+	r.setCondition(rctx.S3Tenant, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, reason, message)
 	rctx.RequeAfter = metav1.Duration{Duration: r.computeDeletionPollInterval(ctx, rctx)}
 }
 

@@ -75,6 +75,14 @@ const (
 // For more details, check Reconcile and its Result here:.
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.18.4/pkg/reconcile
 
+// tenantClassConditionRenames carries the condition types older operator versions set over to the
+// current ones, so the first reconcile after an upgrade derives phases and event gates from
+// the same state.
+var tenantClassConditionRenames = []kube.ConditionRename{
+	{From: s3v1alpha1.LegacyConditionTypeReconcileSucceeded, To: s3v1alpha1.ConditionTypeSynced},
+	{From: s3v1alpha1.LegacyConditionTypeBackingResourceReady, To: s3v1alpha1.ConditionTypeStorageGridReady},
+}
+
 func (r *S3TenantClassReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx)
 
@@ -96,10 +104,14 @@ func (r *S3TenantClassReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	statusBase := tenantClass.DeepCopy()
+
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&tenantClass.Status.Conditions, tenantClassConditionRenames, s3v1alpha1.LegacyConditionTypes...)
 	err = r.doReconcile(ctx, rctx)
 
 	// use conditions to derive the readiness state.
 	r.deriveReadiness(ctx, rctx.S3TenantClass)
+	rctx.S3TenantClass.Status.ObservedGeneration = rctx.S3TenantClass.Generation
 
 	// update the annotations if they were updated.
 	// needs to be done before the status is updated because we lose the annotations otherwise.
@@ -122,7 +134,9 @@ func (r *S3TenantClassReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		tenantClass.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	if updateErr := r.Status().Patch(ctx, rctx.S3TenantClass, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.S3TenantClass, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -140,48 +154,50 @@ func (r *S3TenantClassReconciler) doReconcile(ctx context.Context, rctx *s3Tenan
 	// examine DeletionTimestamp to determine if object is under deletion.
 	err = r.reconcileFinalizerAndDlelete(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "FinalizerError", fmt.Sprintf("Failed to reconcile delete or finalizer: %v", err))
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "FinalizerFailed", fmt.Sprintf("Failed to finalize: %v", err))
 		return err
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "FinalizerReconcileSucceeded", "Finalizer and deletion timestamp reconciled successfully, requeuing")
 		return nil
 	}
 
 	// get the storageGrid.
 	if err := r.Get(ctx, types.NamespacedName{Name: rctx.S3TenantClass.Spec.StorageGridRef.Name}, rctx.StorageGrid); err != nil {
 		log.Error(err, fmt.Sprintf("Failed to retrieve StorageGrid from API %s", rctx.S3TenantClass.Spec.StorageGridRef.Name))
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "StorageGridNotFound", fmt.Sprintf("Failed to retrieve StorageGrid %s from API: %v", rctx.S3TenantClass.Spec.StorageGridRef.Name, err))
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "StorageGridNotFound", fmt.Sprintf("Failed to get StorageGrid %s: %v", rctx.S3TenantClass.Spec.StorageGridRef.Name, err))
 		return err
 	}
 
 	// ensure owner reference is set to the storageGrid.
 	if err := ctrl.SetControllerReference(rctx.StorageGrid, rctx.S3TenantClass, r.Scheme); err != nil {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "OwnerReferenceError", fmt.Sprintf("Failed to set owner reference for S3TenantClass to StorageGrid: %s", err.Error()))
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "OwnerReferenceFailed", fmt.Sprintf("Failed to set the owner reference: %s", err.Error()))
 		return err
 	}
 
 	// check if the grid is operative.
 	err = r.reconcileGridReadiness(ctx, rctx.StorageGrid)
 	if err != nil {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse, "StorageGridNotReady", fmt.Sprintf("StorageGrid %s not ready", rctx.StorageGrid.Name))
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "StorageGridNotReady", fmt.Sprintf("StorageGrid %s not ready: %v", rctx.StorageGrid.Name, err))
+		message := fmt.Sprintf("StorageGrid %s is not ready", rctx.StorageGrid.Name)
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionFalse, "StorageGridNotReady", message)
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "StorageGridNotReady", message)
 		return err
 	}
 
+	previousGrid := meta.FindStatusCondition(rctx.S3TenantClass.Status.Conditions, s3v1alpha1.ConditionTypeStorageGridReady)
+	reconnected := previousGrid != nil && previousGrid.Status == metav1.ConditionFalse && previousGrid.Reason == "ConnectionFailed"
 	err = r.initGridClient(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionFalse, "StorageGridNotReady", fmt.Sprintf("Failed to initialize grid client due to %s even though it reports ready, do you have the correct secret?", rctx.StorageGrid.Name))
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "GridClientInitFailed", fmt.Sprintf("Failed to initialize grid client: %v", err))
+		message := fmt.Sprintf("Failed to connect to StorageGrid %s: %v", rctx.StorageGrid.Name, err)
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionFalse, "ConnectionFailed", message)
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "ConnectionFailed", message)
 		r.emitEvent(rctx, corev1.EventTypeWarning, EventBackendConnectionFailed,
 			fmt.Sprintf("Failed to connect to StorageGrid backend: %v", err))
 		return err
 	}
-	r.setCondition(rctx.S3TenantClass, s3v1alpha1.ContitionTypeBackingResourceReady, metav1.ConditionTrue, "StorageGridReady", fmt.Sprintf("StorageGrid %s is ready", rctx.StorageGrid.Name))
+	r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeStorageGridReady, metav1.ConditionTrue, "StorageGridReady", fmt.Sprintf("StorageGrid %s is ready", rctx.StorageGrid.Name))
 
-	// Check if we're recovering from a connection failure
-	backendCondition := meta.FindStatusCondition(rctx.S3TenantClass.Status.Conditions, s3v1alpha1.ContitionTypeBackingResourceReady)
-	if backendCondition != nil && backendCondition.Status == metav1.ConditionFalse && backendCondition.Reason == "StorageGridNotReady" {
+	// Report recovering from a connection failure.
+	if reconnected {
 		r.emitEvent(rctx, corev1.EventTypeNormal, EventBackendConnectionRestored,
 			fmt.Sprintf("Successfully connected to StorageGrid %s", rctx.StorageGrid.Name))
 	}
@@ -189,7 +205,7 @@ func (r *S3TenantClassReconciler) doReconcile(ctx context.Context, rctx *s3Tenan
 	// cache the details from the tenantclass within the grid client.
 	err = r.fetchFromBackend(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "FetchGatewayFailed", fmt.Sprintf("Failed to fetch gateway %s: %v", rctx.S3TenantClass.Spec.BackingID, err))
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "GatewayFetchFailed", fmt.Sprintf("Failed to read gateway endpoint %s: %v", rctx.S3TenantClass.Spec.BackingID, err))
 		r.emitEvent(rctx, corev1.EventTypeWarning, EventGatewayFetchFailed,
 			fmt.Sprintf("Failed to fetch gateway %s: %v", rctx.S3TenantClass.Spec.BackingID, err))
 		return err
@@ -200,80 +216,36 @@ func (r *S3TenantClassReconciler) doReconcile(ctx context.Context, rctx *s3Tenan
 	// Find all tenants referencing this TenantClass.
 	err = r.reconcileLinkedTenants(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "LinkedTenantsError", fmt.Sprintf("Failed to reconcile linked tenants: %v", err))
+		r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "LinkedTenantsFailed", fmt.Sprintf("Failed to update the tenants of the gateway endpoint: %v", err))
 		return err
 	}
 
 	// mark reconciliation as successful.
-	r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "ReconcileSucceeded", "Reconciliation completed successfully")
+	r.setCondition(rctx.S3TenantClass, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Reconciliation succeeded")
 
 	return nil
+}
+
+// tenantClassReadinessChecks are the conditions that must all be True for an S3TenantClass
+// to be Ready.
+var tenantClassReadinessChecks = []kube.ReadinessCheck{
+	{Type: s3v1alpha1.ConditionTypeSynced},
+	{Type: s3v1alpha1.ConditionTypeStorageGridReady},
 }
 
 func (r *S3TenantClassReconciler) deriveReadiness(ctx context.Context, tenantClass *s3v1alpha1.S3TenantClass) {
 	log := log.FromContext(ctx)
 
-	// all of these conditions need to be be in state true for this method to return true.
-	reconciliation := false
-	backendReady := false
-
-	// message that will show on the ready condition.
-	message := ""
-
-	// get the reconciliation condition of the current generation.
-	reconcileCondition := meta.FindStatusCondition(tenantClass.Status.Conditions, s3v1alpha1.ConditionTypeReconcileSucceeded)
-	if reconcileCondition != nil {
-		// check if the condition is from the current generation.
-		if reconcileCondition.ObservedGeneration == tenantClass.GetGeneration() {
-			// if the condition is true, we can assume the reconciliation was successful.
-			if reconcileCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Reconciliation succeeded")
-				message += "Reconciliation succeeded"
-
-				// set the reconciliation state to true.
-				reconciliation = true
-			} else {
-				log.V(1).Info("Reconciliation failed somewhere, overall ready state is false")
-				message += "Reconciliation failed"
-			}
-		} else {
-			log.V(1).Info("Reconciliation condition is not from the current generation, overall ready state is false")
-			message += "Reconciliation condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Reconciliation condition not found, overall ready state is false")
-		message += "Reconciliation condition not found"
-	}
-
-	// check whether the backing resource is ready.
-	backendCondition := meta.FindStatusCondition(tenantClass.Status.Conditions, s3v1alpha1.ContitionTypeBackingResourceReady)
-	// we can directly translate the state of the condition to our variable.
-	if backendCondition != nil {
-		if backendCondition.ObservedGeneration == tenantClass.GetGeneration() {
-			if backendCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Backing resource is ready")
-				message += ", Backing resource is ready"
-				backendReady = true
-			} else {
-				log.V(1).Info("Backing resource is not ready")
-				message += ", Backing resource is not ready"
-			}
-		} else {
-			log.V(1).Info("Backing resource condition is not from the current generation, overall ready state is false")
-			message += ", Backing resource condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Backing resource condition not found, overall ready state is false")
-		message += ", Backing resource condition not found"
-	}
-
-	if reconciliation && backendReady {
+	summary := kube.Summarize(tenantClass.Status.Conditions, tenantClass.GetGeneration(), tenantClassReadinessChecks...)
+	if summary.Status == metav1.ConditionTrue {
 		log.V(1).Info("S3TenantClass is ready")
-		r.setCondition(tenantClass, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, "S3TenantClassReady", message)
-	} else {
-		log.V(1).Info("S3TenantClass is not ready")
-		r.setCondition(tenantClass, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "S3TenantClassNotReady", message)
+		r.setCondition(tenantClass, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonReady, "Gateway endpoint is available to tenants")
+
+		return
 	}
+
+	log.V(1).Info("S3TenantClass is not ready", "status", summary.Status, "reason", summary.Reason, "message", summary.Message)
+	r.setCondition(tenantClass, s3v1alpha1.ConditionTypeReady, summary.Status, summary.Reason, summary.Message)
 }
 
 func (r *S3TenantClassReconciler) reconcileFinalizerAndDlelete(ctx context.Context, rctx *s3TenantClassReconcileContext) error {
@@ -641,15 +613,7 @@ func (r *S3TenantClassReconciler) finalize(ctx context.Context, tenantClass *s3v
 }
 
 func (r *S3TenantClassReconciler) setCondition(tenantClass *s3v1alpha1.S3TenantClass, condType string, status metav1.ConditionStatus, reason string, message string) {
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: tenantClass.GetGeneration(),
-	}
-
-	meta.SetStatusCondition(&tenantClass.Status.Conditions, condition)
+	kube.SetCondition(&tenantClass.Status.Conditions, tenantClass.GetGeneration(), condType, status, reason, message)
 }
 
 // emitEvent emits a Kubernetes event immediately.

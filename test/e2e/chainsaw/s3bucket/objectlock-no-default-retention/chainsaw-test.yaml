@@ -1,7 +1,7 @@
 # S3Bucket with S3 Object Lock enabled but no default retention (retentionInDays: -1).
 # Needed by S3 clients that set retention per object themselves, e.g. Veeam Backup for M365.
 #
-# The operator only sets ConfigurationSynced=True/ObjectLockInSync after reading the bucket's
+# The operator only sets ObjectLockSynced=True/ObjectLockInSync after reading the bucket's
 # Object Lock configuration back from StorageGrid and finding it equal to the spec, so asserting
 # that condition at the current generation verifies the backend state, not just the CR.
 apiVersion: chainsaw.kyverno.io/v1alpha1
@@ -98,7 +98,7 @@ spec:
                 (bucketName != ''): true
                 (conditions[?type == 'Ready']):
                   - status: "True"
-                (conditions[?type == 'ConfigurationSynced']):
+                (conditions[?type == 'ObjectLockSynced']):
                   - status: "True"
                     reason: ObjectLockInSync
                     observedGeneration: 1
@@ -124,7 +124,7 @@ spec:
                 name: ($bucketName)
               status:
                 phase: Ready
-                (conditions[?type == 'ConfigurationSynced']):
+                (conditions[?type == 'ObjectLockSynced']):
                   - status: "True"
                     reason: ObjectLockInSync
                     observedGeneration: 2
@@ -159,7 +159,7 @@ spec:
                 name: ($bucketName)
               status:
                 phase: Ready
-                (conditions[?type == 'ConfigurationSynced']):
+                (conditions[?type == 'ObjectLockSynced']):
                   - status: "True"
                     reason: ObjectLockInSync
                     observedGeneration: 3

@@ -17,6 +17,16 @@ Explains the fundamental architectural patterns used across all controllers in t
 
 *Essential reading for developers working on controller logic.*
 
+#### [Status and Conditions](./status-conditions.md)
+Defines the condition vocabulary every resource uses, how `Ready` is derived, and which status
+fields the namespaced S3Tenant shows compared to the cluster-scoped S3TenantAccount:
+
+- **Ready / Synced / Deleting** on every kind, one `<Dependency>Ready` condition per dependency
+- **Prior art**: Kubernetes API conventions, Cluster API v1beta2, Crossplane, kstatus
+- **Migration table** from the old condition types
+
+*Read before adding a condition or a status field.*
+
 #### [Separation of Concerns](./separation-of-concerns.md)
 Details the clear architectural boundaries between different layers of the system:
 

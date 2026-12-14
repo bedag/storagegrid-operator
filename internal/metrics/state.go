@@ -155,9 +155,9 @@ func quotaBytes(q *resource.Quantity) *float64 {
 	return &v
 }
 
-func tenantPhases() []string {
-	out := make([]string, 0, len(s3v1alpha1.TenantPhases))
-	for _, p := range s3v1alpha1.TenantPhases {
+func phaseNames(phases []s3v1alpha1.Phase) []string {
+	out := make([]string, 0, len(phases))
+	for _, p := range phases {
 		out = append(out, string(p))
 	}
 	return out
@@ -190,7 +190,7 @@ func stateKinds() []kind {
 			return out, nil
 		}},
 		{
-			name: "s3tenantaccount", phases: tenantPhases(), hasQuota: true,
+			name: "s3tenantaccount", phases: phaseNames(s3v1alpha1.TenantPhases), hasQuota: true,
 			infoLabels: []string{"storagegrid", "s3tenantclass", "tenant_id", "backend_name", "deletion_policy", "bound_namespace", "bound_s3tenant"},
 			list: func(ctx context.Context, c client.Reader) ([]item, error) {
 				var l s3v1alpha1.S3TenantAccountList
@@ -219,7 +219,7 @@ func stateKinds() []kind {
 			},
 		},
 		{
-			name: "s3tenant", namespaced: true, phases: tenantPhases(), hasQuota: true,
+			name: "s3tenant", namespaced: true, phases: phaseNames(s3v1alpha1.S3TenantPhases), hasQuota: true,
 			infoLabels: []string{"storagegrid", "s3tenantclass", "s3tenantaccount", "tenant_id"},
 			list: func(ctx context.Context, c client.Reader) ([]item, error) {
 				var l s3v1alpha1.S3TenantList

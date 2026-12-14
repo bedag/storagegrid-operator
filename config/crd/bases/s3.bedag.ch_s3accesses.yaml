@@ -15,21 +15,31 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - description: The bucket this access belongs to
+    - description: Whether the access is ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - description: The S3Bucket this access belongs to
       jsonPath: .spec.s3BucketRef.name
       name: Bucket
       type: string
-    - description: Name of the user-facing connection-details secret
+    - description: Connection-details Secret to mount in workloads
       jsonPath: .status.connectionDetailsSecretRef.name
-      name: ConnectionDetails
-      type: string
-    - description: Current lifecycle phase
-      jsonPath: .status.phase
-      name: Status
+      name: Secret
       type: string
     - jsonPath: .metadata.creationTimestamp
-      name: AGE
+      name: Age
       type: date
+    - description: Why the access is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - description: Details of the Ready condition
+      jsonPath: .status.conditions[?(@.type=='Ready')].message
+      name: Message
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -165,10 +175,13 @@ spec:
             description: S3AccessStatus defines the observed state of S3Access.
             properties:
               accessKeyId:
-                description: S3 Access Key ID for the access.
+                description: |-
+                  AccessKeyId is StorageGrid's ID of this access's S3 key pair, which the operator needs to
+                  replace the keys. It is not the S3 access key: that is in the credentials Secret.
                 type: string
               appliedPolicyRefs:
-                description: Applied policies for this access.
+                description: AppliedPolicyRefs lists the policies, with their versions,
+                  applied to the S3 user.
                 items:
                   description: AppliedPolicyRef describes a policy that has been applied
                     to this S3Access.
@@ -194,8 +207,8 @@ spec:
                 type: array
               conditions:
                 description: |-
-                  Track s3Access conditions.
-                  Conditions is an array of conditions.
+                  Conditions describe the current state of the access. Ready summarizes Synced and TenantReady; OwnershipConflict is set when
+                  the connection-details Secret belongs to someone else.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -250,6 +263,7 @@ spec:
                   - status
                   - type
                   type: object
+                maxItems: 32
                 type: array
                 x-kubernetes-list-map-keys:
                 - type
@@ -271,13 +285,21 @@ spec:
                     type: string
                 type: object
                 x-kubernetes-map-type: atomic
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation the controller
+                  last reconciled.
+                format: int64
+                type: integer
               phase:
                 default: Pending
-                description: Phase represents the current lifecycle phase of the S3Access.
+                description: |-
+                  Phase is a short summary of the access's life cycle, for kubectl output.
+                  Tools should rely on conditions instead.
                 type: string
               policyDocument:
-                description: Rendered policy document for this access, after applying
-                  the referenced policies and subpath restrictions.
+                description: |-
+                  PolicyDocument is the policy applied to the S3 user, rendered from the referenced
+                  policies and the subpath restrictions.
                 type: string
               secretRef:
                 description: |-

@@ -23,7 +23,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
@@ -33,6 +32,7 @@ import (
 	log "sigs.k8s.io/controller-runtime/pkg/log"
 
 	s3v1alpha1 "github.com/bedag/storagegrid-operator/api/v1alpha1"
+	"github.com/bedag/storagegrid-operator/pkg/kube"
 )
 
 // GlobalS3PolicyReconciler reconciles a GlobalS3Policy object.
@@ -82,7 +82,12 @@ func (r *GlobalS3PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	log.V(1).Info("Successfully fetched GlobalS3Policy", "name", rctx.Policy.Name)
 
 	statusBase := rctx.Policy.DeepCopy()
+
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&rctx.Policy.Status.Conditions, policyConditionRenames, s3v1alpha1.LegacyConditionTypes...)
+
 	err := r.doReconcile(ctx, rctx)
+	rctx.Policy.Status.ObservedGeneration = rctx.Policy.Generation
 
 	// update the annotations if they were updated.
 	// needs to be done before the status is updated because we lose the annotations otherwise.
@@ -105,8 +110,9 @@ func (r *GlobalS3PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		rctx.Policy.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	// update the status of the policy if it was updated during reconciliation.
-	if updateErr := r.Status().Patch(ctx, rctx.Policy, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.Policy, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -121,24 +127,24 @@ func (r *GlobalS3PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 func (r *GlobalS3PolicyReconciler) doReconcile(ctx context.Context, rctx *globalPolicyReconcileContext) error {
 	err := r.reconcileFinalizerAndDelete(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "FinalizerError", fmt.Sprintf("Failed to reconcile delete or finalizer: %v", err))
+		r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "FinalizerFailed", fmt.Sprintf("Failed to finalize: %v", err))
 		return err
 	}
 	if rctx.DoRequeue {
-		r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "FinalizerReconcileSucceeded", "Finalizer and deletion timestamp reconciled successfully, requeuing")
 		return nil
 	}
 
 	if err = r.reconcileRenderedPolicy(ctx, rctx); err != nil {
-		r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "PolicyRenderError", fmt.Sprintf("Failed to render policy: %v", err))
-		r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "PolicyRenderError", fmt.Sprintf("Failed to render policy: %v", err))
+		r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "RenderFailed", fmt.Sprintf("Failed to render policy: %v", err))
+		r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "RenderFailed", fmt.Sprintf("Failed to render policy: %v", err))
 		rctx.Policy.Status.CommonPolicyStatus.Ready = false
 		r.Recorder.Eventf(rctx.Policy, corev1.EventTypeWarning, "PolicyRenderFailed", "Failed to render policy: %v", err)
 		return err
 	}
 
 	// set ready condition
-	r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, "PolicyReady", "Policy rendered and ready to use")
+	r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Policy rendered")
+	r.setCondition(rctx.Policy, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonReady, "Policy is ready to use")
 	rctx.Policy.Status.CommonPolicyStatus.Ready = true
 
 	return nil
@@ -214,16 +220,7 @@ func (r *GlobalS3PolicyReconciler) reconcileRenderedPolicy(ctx context.Context, 
 }
 
 func (r *GlobalS3PolicyReconciler) setCondition(pol *s3v1alpha1.GlobalS3Policy, condType string, status metav1.ConditionStatus, reason string, message string) {
-	// add or update with given condition.
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: pol.GetGeneration(),
-	}
-
-	meta.SetStatusCondition(&pol.Status.Conditions, condition)
+	kube.SetCondition(&pol.Status.Conditions, pol.GetGeneration(), condType, status, reason, message)
 }
 
 // SetupWithManager sets up the controller with the Manager.

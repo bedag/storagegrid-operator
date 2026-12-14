@@ -172,7 +172,7 @@ spec:
                 (conditions[?type == 'Deleting']):
                   - status: "True"
                     reason: BucketNotEmpty
-                (conditions[?type == 'ReconcileSucceeded']):
+                (conditions[?type == 'Synced']):
                   - status: "True"
                 # DATA SAFETY: objects are untouched and no drain was started.
                 bucketUsage:

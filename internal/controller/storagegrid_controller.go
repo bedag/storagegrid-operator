@@ -64,6 +64,13 @@ const (
 // +kubebuilder:rbac:groups=s3.bedag.ch,resources=s3tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
+// gridConditionRenames carries the condition types older operator versions set over to the
+// current ones, so the first reconcile after an upgrade derives phases and event gates from
+// the same state.
+var gridConditionRenames = []kube.ConditionRename{
+	{From: s3v1alpha1.LegacyConditionTypeReconcileSucceeded, To: s3v1alpha1.ConditionTypeSynced},
+}
+
 // Reconcile is part of the main kubernetes reconciliation loop which aims to.
 // move the current state of the cluster closer to the desired state.
 //
@@ -90,10 +97,14 @@ func (r *StorageGridReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	statusBase := sg.DeepCopy()
+
+	// Carry condition types older operator versions set over to the current ones.
+	kube.MigrateConditions(&sg.Status.Conditions, gridConditionRenames, s3v1alpha1.LegacyConditionTypes...)
 	err := r.doReconcile(ctx, rctx)
 
 	// use conditions to derive the readiness state.
 	r.deriveReadiness(ctx, rctx.SG)
+	rctx.SG.Status.ObservedGeneration = rctx.SG.Generation
 
 	// update the annotations if they were updated.
 	// needs to be done before the status is updated because we lose the annotations otherwise.
@@ -116,8 +127,9 @@ func (r *StorageGridReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		rctx.SG.Status = statusCopy.Status // restore the status from the copy
 	}
 
-	// Due to condition tracking status always needs to be updated.
-	if updateErr := r.Status().Patch(ctx, rctx.SG, client.MergeFrom(statusBase)); updateErr != nil {
+	// Write the status: unchanged status is not sent, unchanged conditions keep their
+	// transition time, and an object deleted meanwhile is not an error.
+	if updateErr := kube.PatchStatus(ctx, r.Client, rctx.SG, statusBase); updateErr != nil {
 		log.Error(updateErr, "Failed to update status, requeuing")
 		if err == nil {
 			// no error occurred during reconciliation, but status update failed.
@@ -134,11 +146,10 @@ func (r *StorageGridReconciler) doReconcile(ctx context.Context, rctx *sgReconci
 
 	err = r.reconcileFinalizerAndDlelete(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "FinalizerError", fmt.Sprintf("Failed to reconcile delete or finalizer: %v", err))
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "FinalizerFailed", fmt.Sprintf("Failed to finalize: %v", err))
 		return err
 	}
 	if rctx.DoReque {
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "FinalizerReconcileSucceeded", "Finalizer and deletion timestamp reconciled successfully, requeuing")
 		return nil
 	}
 
@@ -147,7 +158,7 @@ func (r *StorageGridReconciler) doReconcile(ctx context.Context, rctx *sgReconci
 	// fetch credentials and initialize grid client.
 	err = r.initGridClient(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "GridClientInitError", fmt.Sprintf("Failed to initialize grid client: %v", err))
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "ConnectionFailed", fmt.Sprintf("Failed to connect to the management API: %v", err))
 		// Check if it's a credentials issue or connection issue
 		if err.Error() != "" {
 			r.emitEvent(rctx, corev1.EventTypeWarning, EventGridConnectionFailed,
@@ -166,7 +177,7 @@ func (r *StorageGridReconciler) doReconcile(ctx context.Context, rctx *sgReconci
 	// make sure regions are fetched and set.
 	err = r.reconcileRegions(ctx, rctx)
 	if err != nil {
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "RegionUpdateError", fmt.Sprintf("Failed to fetch regions: %v", err))
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "RegionsFailed", fmt.Sprintf("Failed to read the grid regions: %v", err))
 		r.emitEvent(rctx, corev1.EventTypeWarning, EventRegionsFetchFailed,
 			fmt.Sprintf("Failed to fetch regions: %v", err))
 		return err
@@ -176,8 +187,8 @@ func (r *StorageGridReconciler) doReconcile(ctx context.Context, rctx *sgReconci
 	err = r.reconcileGridHealth(ctx, rctx)
 	if err != nil {
 		log.Error(err, "Failed to check grid health")
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionFalse, "GridHealthCheckError", fmt.Sprintf("Failed to check grid health: %v", err))
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeReachable, metav1.ConditionFalse, "GridHealthCheckError", fmt.Sprintf("Failed to check grid health, considered unreachable: %v", err))
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeSynced, metav1.ConditionFalse, "HealthCheckFailed", fmt.Sprintf("Failed to check grid health: %v", err))
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeReachable, metav1.ConditionFalse, "HealthCheckFailed", fmt.Sprintf("Grid is unreachable or unhealthy: %v", err))
 		return err
 	}
 	r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeReachable, metav1.ConditionTrue, "GridReachable", "Grid is reachable and healthy")
@@ -189,7 +200,7 @@ func (r *StorageGridReconciler) doReconcile(ctx context.Context, rctx *sgReconci
 	r.reconcileDefaultMaxRetention(ctx, rctx)
 
 	// set the condition to true, as we successfully reconciled the storageGrid.
-	r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeReconcileSucceeded, metav1.ConditionTrue, "ReconcileSucceeded", "StorageGrid reconciled successfully")
+	r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeSynced, metav1.ConditionTrue, s3v1alpha1.ReasonReconcileSucceeded, "Reconciliation succeeded")
 
 	return nil
 }
@@ -204,84 +215,39 @@ func (r *StorageGridReconciler) reconcileS3ObjectLockCapability(ctx context.Cont
 	available, err := grid.GetS3ObjectLockAvailable(ctx, rctx.GridClient)
 	if err != nil {
 		log.V(1).Info("Failed to probe S3 Object Lock capability, keeping previous value", "err", err.Error())
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionUnknown, "ProbeFailed", fmt.Sprintf("Failed to probe grid S3 Object Lock capability: %v", err))
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionUnknown, "ProbeFailed", fmt.Sprintf("Failed to check whether S3 Object Lock is enabled: %v", err))
 		return
 	}
 
 	rctx.SG.Status.S3ObjectLockAvailable = &available
 	if available {
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionTrue, "ComplianceEnabled", "S3 Object Lock is enabled grid-wide")
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionTrue, "ObjectLockEnabled", "S3 Object Lock is enabled grid-wide")
 	} else {
-		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionFalse, "ComplianceDisabled", "S3 Object Lock is not enabled grid-wide")
+		r.setCondition(rctx.SG, s3v1alpha1.ConditionTypeS3ObjectLockSupported, metav1.ConditionFalse, "ObjectLockDisabled", "S3 Object Lock is not enabled grid-wide")
 	}
+}
+
+// gridReadinessChecks are the conditions that must all be True for a StorageGrid to be Ready.
+var gridReadinessChecks = []kube.ReadinessCheck{
+	{Type: s3v1alpha1.ConditionTypeSynced},
+	{Type: s3v1alpha1.ConditionTypeReachable},
 }
 
 func (r *StorageGridReconciler) deriveReadiness(ctx context.Context, sg *s3v1alpha1.StorageGrid) {
 	log := log.FromContext(ctx)
 
-	// all of these conditions need to be be in state true for this method to return true.
-	reconciliation := false
-	reachable := false
-
-	// message that will show on the ready condition.
-	message := ""
-
-	// get the reconciliation condition of the current generation.
-	reconcileCondition := meta.FindStatusCondition(sg.Status.Conditions, s3v1alpha1.ConditionTypeReconcileSucceeded)
-	if reconcileCondition != nil {
-		// check if the condition is from the current generation.
-		if reconcileCondition.ObservedGeneration == sg.GetGeneration() {
-			// if the condition is true, we can assume the reconciliation was successful.
-			if reconcileCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Reconciliation succeeded")
-				message += "Reconciliation succeeded"
-
-				// set the reconciliation state to true.
-				reconciliation = true
-			} else {
-				log.V(1).Info("Reconciliation failed somewhere, overall ready state is false")
-				message += "Reconciliation failed"
-			}
-		} else {
-			log.V(1).Info("Reconciliation condition is not from the current generation, overall ready state is false")
-			message += "Reconciliation condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Reconciliation condition not found, overall ready state is false")
-		message += "Reconciliation condition not found"
-	}
-
-	// check whether the backing resource is ready.
-	reachableCondition := meta.FindStatusCondition(sg.Status.Conditions, s3v1alpha1.ConditionTypeReachable)
-	// we can directly translate the state of the condition to our variable.
-	if reachableCondition != nil {
-		if reachableCondition.ObservedGeneration == sg.GetGeneration() {
-			if reachableCondition.Status == metav1.ConditionTrue {
-				log.V(1).Info("Grid is reachable and healthy")
-				message += ", Grid is reachable and healthy"
-				reachable = true
-			} else {
-				log.V(1).Info("Grid is not reachable or healthy, overall ready state is false")
-				message += ", Grid is not reachable or healthy"
-			}
-		} else {
-			log.V(1).Info("Reachable resource condition is not from the current generation, overall ready state is false")
-			message += ", Reachable resource condition is not from the current generation"
-		}
-	} else {
-		log.V(1).Info("Reachable resource condition not found, overall ready state is false")
-		message += ", Reachable resource condition not found"
-	}
-
-	if reconciliation && reachable {
-		log.V(1).Info("S3TenantClass is ready")
+	summary := kube.Summarize(sg.Status.Conditions, sg.GetGeneration(), gridReadinessChecks...)
+	if summary.Status == metav1.ConditionTrue {
+		log.V(1).Info("StorageGrid is ready")
 		sg.Status.Ready = true
-		r.setCondition(sg, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, "StoragegridReady", message)
-	} else {
-		log.V(1).Info("S3TenantClass is not ready")
-		sg.Status.Ready = false
-		r.setCondition(sg, s3v1alpha1.ConditionTypeReady, metav1.ConditionFalse, "StoragegridNotReady", message)
+		r.setCondition(sg, s3v1alpha1.ConditionTypeReady, metav1.ConditionTrue, s3v1alpha1.ReasonReady, "Grid is reachable and healthy")
+
+		return
 	}
+
+	log.V(1).Info("StorageGrid is not ready", "status", summary.Status, "reason", summary.Reason, "message", summary.Message)
+	sg.Status.Ready = false
+	r.setCondition(sg, s3v1alpha1.ConditionTypeReady, summary.Status, summary.Reason, summary.Message)
 }
 
 func (r *StorageGridReconciler) finalize(ctx context.Context, sg *s3v1alpha1.StorageGrid) error {
@@ -520,16 +486,7 @@ func (r *StorageGridReconciler) reconcileGridHealth(ctx context.Context, rctx *s
 }
 
 func (r *StorageGridReconciler) setCondition(sg *s3v1alpha1.StorageGrid, condType string, status metav1.ConditionStatus, reason string, message string) {
-	// add or update with given condition.
-	condition := metav1.Condition{
-		Type:               condType,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: sg.GetGeneration(),
-	}
-
-	meta.SetStatusCondition(&sg.Status.Conditions, condition)
+	kube.SetCondition(&sg.Status.Conditions, sg.GetGeneration(), condType, status, reason, message)
 }
 
 // emitEvent emits a Kubernetes event immediately.

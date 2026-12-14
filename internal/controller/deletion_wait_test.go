@@ -117,7 +117,7 @@ var _ = Describe("Blocked deletion waits instead of failing", func() {
 			Expect(deleting.Reason).To(Equal("WaitingForBuckets"))
 			Expect(deleting.Message).To(ContainSubstring("logs"))
 
-			reconciled := meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeReconcileSucceeded)
+			reconciled := meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeSynced)
 			Expect(reconciled).NotTo(BeNil())
 			Expect(reconciled.Status).To(Equal(metav1.ConditionTrue))
 
@@ -137,7 +137,7 @@ var _ = Describe("Blocked deletion waits instead of failing", func() {
 			Expect(r.finalize(ctx, rctx)).To(Succeed())
 			Expect(rctx.RequeAfter.Duration).To(BeNumerically(">", 0))
 			Expect(meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeDeleting).Message).
-				To(ContainSubstring("3 bucket(s)"))
+				To(ContainSubstring("Unmanaged buckets remain on the backend (3)"))
 		})
 	})
 
@@ -322,7 +322,7 @@ var _ = Describe("A terminating tenant reports Deleting, not Bound", func() {
 		r := newTenantReconciler(tenant)
 
 		r.setCondition(tenant, s3v1alpha1.ConditionTypeDeleting, metav1.ConditionTrue,
-			"WaitingForBuckets", "Waiting for 1 linked S3Bucket(s) to be deleted: [logs]")
+			"WaitingForBuckets", "Waiting for S3Buckets to be deleted: logs")
 
 		r.deriveReadiness(ctx, tenant)
 
@@ -331,15 +331,19 @@ var _ = Describe("A terminating tenant reports Deleting, not Bound", func() {
 		ready := meta.FindStatusCondition(tenant.Status.Conditions, s3v1alpha1.ConditionTypeReady)
 		Expect(ready).NotTo(BeNil())
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal("WaitingForBuckets"))
 		Expect(ready.Message).To(ContainSubstring("logs"))
 	})
 
-	It("still reports Bound for a live tenant", func() {
+	It("reports Bound for a live tenant that is bound, Pending otherwise", func() {
 		tenant := &s3v1alpha1.S3Tenant{ObjectMeta: metav1.ObjectMeta{Name: "live", Namespace: "default"}}
 		r := newTenantReconciler(tenant)
 
 		r.deriveReadiness(ctx, tenant)
+		Expect(tenant.Status.Phase).To(Equal(s3v1alpha1.PhasePending))
 
+		r.setCondition(tenant, s3v1alpha1.ConditionTypeBound, metav1.ConditionTrue, "AccountBound", "")
+		r.deriveReadiness(ctx, tenant)
 		Expect(tenant.Status.Phase).To(Equal(s3v1alpha1.PhaseBound))
 	})
 })
@@ -463,7 +467,7 @@ var _ = Describe("A terminating bucket", func() {
 			rctx := &bucketReconcileContext{Bucket: terminatingBucket()}
 
 			r.waitForDeletion(ctx, rctx, "BucketNotEmpty",
-				"Bucket logs still contains 5 object(s).", 3*time.Minute)
+				"Bucket is not empty", 3*time.Minute)
 
 			Expect(rctx.RequeAfter.Duration).To(Equal(3 * time.Minute))
 
@@ -471,7 +475,7 @@ var _ = Describe("A terminating bucket", func() {
 			Expect(deleting).NotTo(BeNil())
 			Expect(deleting.Reason).To(Equal("BucketNotEmpty"))
 
-			reconciled := meta.FindStatusCondition(rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeReconcileSucceeded)
+			reconciled := meta.FindStatusCondition(rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeSynced)
 			Expect(reconciled.Status).To(Equal(metav1.ConditionTrue),
 				"waiting for a bucket to empty is not a reconcile failure")
 		})
@@ -499,7 +503,7 @@ var _ = Describe("A terminating bucket", func() {
 			rctx := &bucketReconcileContext{Bucket: terminatingBucket()}
 
 			r.setCondition(rctx.Bucket, s3v1alpha1.ConditionTypeDeleting, metav1.ConditionTrue,
-				"BucketNotEmpty", "Bucket logs still contains 5 object(s).")
+				"BucketNotEmpty", "Bucket is not empty")
 
 			r.deriveReadiness(ctx, rctx)
 
@@ -508,7 +512,7 @@ var _ = Describe("A terminating bucket", func() {
 			ready := meta.FindStatusCondition(rctx.Bucket.Status.Conditions, s3v1alpha1.ConditionTypeReady)
 			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 			Expect(ready.Reason).To(Equal("BucketNotEmpty"))
-			Expect(ready.Message).To(ContainSubstring("5 object(s)"))
+			Expect(ready.Message).To(HavePrefix("Bucket is not empty"))
 		})
 	})
 })
@@ -521,19 +525,13 @@ var _ = Describe("Dependents of a terminating tenant", func() {
 	// phase *before* their own finalizer step, so a strict Bound check deadlocked the pair -
 	// the bucket could never finalize, and the tenant waits on exactly that bucket.
 	boundTenant := &s3v1alpha1.S3Tenant{
-		Status: s3v1alpha1.S3TenantStatus{
-			CommonTenantStatus: s3v1alpha1.CommonTenantStatus{Phase: s3v1alpha1.PhaseBound},
-		},
+		Status: s3v1alpha1.S3TenantStatus{Phase: s3v1alpha1.PhaseBound},
 	}
 	deletingTenantPhase := &s3v1alpha1.S3Tenant{
-		Status: s3v1alpha1.S3TenantStatus{
-			CommonTenantStatus: s3v1alpha1.CommonTenantStatus{Phase: s3v1alpha1.PhaseDeleting},
-		},
+		Status: s3v1alpha1.S3TenantStatus{Phase: s3v1alpha1.PhaseDeleting},
 	}
 	pendingTenant := &s3v1alpha1.S3Tenant{
-		Status: s3v1alpha1.S3TenantStatus{
-			CommonTenantStatus: s3v1alpha1.CommonTenantStatus{Phase: s3v1alpha1.PhasePending},
-		},
+		Status: s3v1alpha1.S3TenantStatus{Phase: s3v1alpha1.PhasePending},
 	}
 
 	It("lets a terminating dependent clean up through a terminating tenant", func() {
@@ -551,6 +549,29 @@ var _ = Describe("Dependents of a terminating tenant", func() {
 
 	It("does not open the gate for other non-bound phases", func() {
 		Expect(pendingTenant.CanServeBackendOperations(true)).To(BeFalse())
+	})
+
+	// The phase-only cases above are tenants an older operator reported on. Once the Bound
+	// condition is set it decides, whatever the account's readiness.
+	withBound := func(status metav1.ConditionStatus, phase s3v1alpha1.Phase) *s3v1alpha1.S3Tenant {
+		return &s3v1alpha1.S3Tenant{Status: s3v1alpha1.S3TenantStatus{
+			Phase:      phase,
+			Conditions: []metav1.Condition{{Type: s3v1alpha1.ConditionTypeBound, Status: status}},
+		}}
+	}
+
+	It("waits for a tenant that is not bound yet", func() {
+		Expect(withBound(metav1.ConditionFalse, s3v1alpha1.PhasePending).CanServeBackendOperations(false)).To(BeFalse())
+		Expect(withBound(metav1.ConditionFalse, s3v1alpha1.PhasePending).CanServeBackendOperations(true)).To(BeFalse())
+	})
+
+	It("serves a bound tenant whose account is not ready", func() {
+		Expect(withBound(metav1.ConditionTrue, s3v1alpha1.PhaseBound).CanServeBackendOperations(false)).To(BeTrue())
+	})
+
+	It("serves only terminating dependents of a bound, terminating tenant", func() {
+		Expect(withBound(metav1.ConditionTrue, s3v1alpha1.PhaseDeleting).CanServeBackendOperations(true)).To(BeTrue())
+		Expect(withBound(metav1.ConditionTrue, s3v1alpha1.PhaseDeleting).CanServeBackendOperations(false)).To(BeFalse())
 	})
 
 	It("does not block a terminating bucket at the readiness gate", func() {
@@ -602,21 +623,22 @@ var _ = Describe("S3TenantAccount phase reflects reality", func() {
 			},
 			Status: s3v1alpha1.S3TenantAccountStatus{
 				Conditions: []metav1.Condition{
-					{Type: s3v1alpha1.ConditionTypeReconcileSucceeded, Status: metav1.ConditionTrue, Reason: "Ok", ObservedGeneration: 1},
-					{Type: s3v1alpha1.ContitionTypeBackingResourceReady, Status: metav1.ConditionTrue, Reason: "Ok", ObservedGeneration: 1},
+					{Type: s3v1alpha1.ConditionTypeSynced, Status: metav1.ConditionTrue, Reason: "Ok", ObservedGeneration: 1},
+					{Type: s3v1alpha1.ConditionTypeStorageGridReady, Status: metav1.ConditionTrue, Reason: "Ok", ObservedGeneration: 1},
 					{Type: s3v1alpha1.ConditionTypeQuotaSufficient, Status: metav1.ConditionTrue, Reason: "Ok", ObservedGeneration: 1},
 					{Type: s3v1alpha1.ConditionTypeBound, Status: metav1.ConditionTrue, Reason: "Ok", ObservedGeneration: 1},
+					{Type: s3v1alpha1.ConditionTypeCreated, Status: metav1.ConditionTrue, Reason: "Ok", ObservedGeneration: 1},
 				},
 			},
 		}
 	}
 
-	It("reports Deleting, not Failed, while it is being deleted", func() {
+	It("reports Deleting while it is being deleted", func() {
 		rctx := &accountReconcileContext{Account: deletingAccount()}
 		r := newAccountReconciler(rctx.Account)
 
 		r.setCondition(rctx.Account, s3v1alpha1.ConditionTypeDeleting, metav1.ConditionTrue,
-			"BackendConfirmationPending", "waiting for backend confirmation")
+			"WaitingForBackend", "Waiting for StorageGrid to delete tenant 1")
 
 		r.derivePhase(ctx, rctx)
 
@@ -624,7 +646,7 @@ var _ = Describe("S3TenantAccount phase reflects reality", func() {
 
 		ready := meta.FindStatusCondition(rctx.Account.Status.Conditions, s3v1alpha1.ConditionTypeReady)
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-		Expect(ready.Reason).To(Equal("BackendConfirmationPending"))
+		Expect(ready.Reason).To(Equal("WaitingForBackend"))
 	})
 
 	It("does not let the retention branch clobber the backend confirmation requeue", func() {
@@ -635,7 +657,7 @@ var _ = Describe("S3TenantAccount phase reflects reality", func() {
 		account := deletingAccount()
 		account.Status.DeletionTimestamp = &past
 		account.Status.Conditions = append(account.Status.Conditions,
-			metav1.Condition{Type: s3v1alpha1.ConditionTypeRetainThenDelete, Status: metav1.ConditionTrue, Reason: "Retaining"})
+			metav1.Condition{Type: s3v1alpha1.ConditionTypeRetained, Status: metav1.ConditionTrue, Reason: "RetainThenDelete"})
 
 		rctx := &accountReconcileContext{
 			Account:    account,
@@ -662,7 +684,7 @@ var _ = Describe("S3TenantAccount phase reflects reality", func() {
 		Expect(rctx.Account.Status.Phase).To(Equal(s3v1alpha1.PhaseBound))
 	})
 
-	It("reports Ready once a Retain policy unbinds it", func() {
+	It("reports Available once a Retain policy unbinds it", func() {
 		// Retain clears spec.s3TenantRef and sets Bound=False; the account becomes claimable.
 		account := deletingAccount()
 		account.DeletionTimestamp = nil
@@ -682,24 +704,25 @@ var _ = Describe("S3TenantAccount phase reflects reality", func() {
 
 		r.derivePhase(ctx, rctx)
 
-		Expect(rctx.Account.Status.Phase).To(Equal(s3v1alpha1.PhaseReady))
+		Expect(rctx.Account.Status.Phase).To(Equal(s3v1alpha1.PhaseAvailable))
 	})
 
-	It("does not panic when RetainThenDelete outlives its status timestamp", func() {
-		// ConditionTypeRetainThenDelete is not generation-gated, so it can outlive the
+	It("does not panic when Retained outlives its status timestamp", func() {
+		// ConditionTypeRetained is not generation-gated, so it can outlive the
 		// *metav1.Time that set it.
 		account := deletingAccount()
 		account.DeletionTimestamp = nil
 		account.Generation = 1
 		account.Status.DeletionTimestamp = nil
 		account.Status.Conditions = append(account.Status.Conditions,
-			metav1.Condition{Type: s3v1alpha1.ConditionTypeRetainThenDelete, Status: metav1.ConditionTrue, Reason: "Retaining"})
+			metav1.Condition{Type: s3v1alpha1.ConditionTypeRetained, Status: metav1.ConditionTrue, Reason: "RetainThenDelete"})
 
 		rctx := &accountReconcileContext{Account: account}
 		r := newAccountReconciler(account)
 
 		Expect(func() { r.derivePhase(ctx, rctx) }).NotTo(Panic())
-		Expect(rctx.Account.Status.Phase).To(Equal(s3v1alpha1.PhaseRetainThenDelete))
+		// The account is still bound in this fixture; retention never shows in the phase.
+		Expect(rctx.Account.Status.Phase).To(Equal(s3v1alpha1.PhaseBound))
 	})
 })
 
@@ -729,7 +752,7 @@ var _ = Describe("A failed drain must not stall a terminating bucket", func() {
 		r.setCondition(bucket, s3v1alpha1.ConditionTypeDraining, metav1.ConditionFalse,
 			"DrainFailed", "Drain could not be started")
 		r.waitForDeletion(ctx, rctx, "BucketNotEmpty",
-			"Bucket logs still contains 3 object(s).", 3*time.Minute)
+			"Bucket is not empty", 3*time.Minute)
 
 		By("still scheduling a bounded requeue rather than relying on error backoff")
 		Expect(rctx.RequeAfter.Duration).To(Equal(3 * time.Minute))
@@ -739,7 +762,7 @@ var _ = Describe("A failed drain must not stall a terminating bucket", func() {
 		Expect(draining).NotTo(BeNil())
 		Expect(draining.Status).To(Equal(metav1.ConditionFalse))
 		Expect(draining.Reason).To(Equal("DrainFailed"))
-		Expect(meta.FindStatusCondition(bucket.Status.Conditions, s3v1alpha1.ConditionTypeReconcileSucceeded).Status).
+		Expect(meta.FindStatusCondition(bucket.Status.Conditions, s3v1alpha1.ConditionTypeSynced).Status).
 			To(Equal(metav1.ConditionTrue))
 	})
 })

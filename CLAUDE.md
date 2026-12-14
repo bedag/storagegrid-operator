@@ -52,7 +52,7 @@ StorageGrid (cluster)          connection + grid-wide defaults
 GlobalS3Policy (cluster) / S3Policy (ns)  reusable rule sets referenced by S3Access
 ```
 
-The PV/PVC split is the central design decision: **all backend interaction happens in the S3TenantAccount controller**, never in S3Tenant. S3Tenant only creates/claims/binds an account and mirrors its status. Accounts move through `PhaseReady` (unbound, claimable) → `PhaseBound` → `PhaseRetainThenDelete`/`PhaseDeleting`, with a deletion policy (`Delete` / `Retain` / `RetainThenDelete`) deciding what happens to the backend tenant.
+The PV/PVC split is the central design decision: **all backend interaction happens in the S3TenantAccount controller**, never in S3Tenant. S3Tenant only creates/claims/binds an account and mirrors its status. Like a PV, an account's phase tracks only the binding: `PhasePending` → `PhaseAvailable` (unbound, claimable) → `PhaseBound` → `PhaseDeleting`; health is the `Ready` condition. A deletion policy (`Delete` / `Retain` / `RetainThenDelete`) decides what happens to the backend tenant; a retained account is `Available` with a `Retained` condition, not a separate phase.
 
 Ownership of pre-existing backend resources is tracked differently per kind: **tenants** via metadata embedded in the StorageGrid tenant *description* (`managed_by`, `cr_uid`, …, since NetApp has no tenant tags); **buckets** via four `s3.bedag.ch/*` S3 bucket tags. Both import paths refuse to take over a resource owned by another CR unless forced.
 
@@ -71,7 +71,7 @@ Every controller follows the same shape (see [docs/architecture/controller-patte
 
 1. `Reconcile` holds only boilerplate — fetch the object, build a per-loop `*xReconcileContext` (`rctx`) holding the primary resource, related resources, backend clients, cached backend data, and the `ObjectUpdated` / `DoRequeue` flags.
 2. `doReconcile(ctx, rctx)` orchestrates small, idempotent, single-purpose `reconcile<Component>` steps; each sets conditions on failure rather than returning early with a bare error.
-3. Back in `Reconcile`: `deriveReadiness` maps conditions to readiness, then — **in this order** — if `rctx.ObjectUpdated`, `r.Update()` the object (annotations/finalizers), restoring `Status` from a deep copy afterwards because the update round-trip discards it; then always `r.Status().Patch(ctx, obj, client.MergeFrom(statusBase))` where `statusBase` was deep-copied before `doReconcile`.
+3. Back in `Reconcile`: `deriveReadiness` maps conditions to readiness, then — **in this order** — if `rctx.ObjectUpdated`, `r.Update()` the object (annotations/finalizers), restoring `Status` from a deep copy afterwards because the update round-trip discards it; then always `kube.PatchStatus(ctx, r.Client, obj, statusBase)` where `statusBase` was deep-copied before `doReconcile` (it merge-patches status, skips unchanged status, keeps `lastTransitionTime` of unchanged conditions and ignores NotFound). Set conditions only through the controller's `setCondition` (→ `kube.SetCondition`, which stamps `observedGeneration` and bounds the message); derive `Ready` with `kube.Summarize`. See [docs/architecture/status-conditions.md](docs/architecture/status-conditions.md).
 
 Getting the update/status ordering wrong silently drops either annotations or status — match the existing code exactly.
 

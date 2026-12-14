@@ -74,7 +74,7 @@ type CommonPolicyStatus struct {
 	// +optional
 	RenderedPolicy string `json:"renderedPolicy,omitempty"`
 
-	// Ready indicates whether the policy has been successfully rendered.
+	// Ready mirrors the status of the Ready condition, which tools should prefer.
 	// +optional
 	Ready bool `json:"ready,omitempty"`
 }

@@ -143,6 +143,49 @@ For detailed information on event architecture and implementation, see [Event Ar
 - `GridUnhealthy`: Too many unavailable nodes
 - `GridHealthRecovered`: Grid has recovered
 
+## Status and Conditions
+
+Every resource reports its state the same way, following the Kubernetes API conventions and
+the patterns of Cluster API, Crossplane and Flux:
+
+- **`Ready`** summarizes whether the resource is usable: `True`, `False` when something is
+  known to block it, or `Unknown` while the operator cannot tell yet (for example right after
+  a spec change). When it is not `True`, its reason and message are those of the first thing
+  that blocks it, for example `StorageGridNotReady` / `StorageGrid sg1 is not ready`.
+- **`Synced`** reports whether the last reconciliation applied the spec without error; one
+  failed step is enough to make it `False`. Expected waits (a deletion waiting for buckets, a
+  pending claim) keep it `True` with a `WaitingFor...` reason.
+- **`Deleting`** explains what a deletion is waiting for.
+- **`StorageGridReady`**, **`TenantReady`**, **`Bound`** and **`AccountReady`** report the
+  resource's dependencies;
+  feature conditions (`LifecycleSynced`, `PolicySynced`, `ObjectLockSynced`,
+  `ConsistencySynced`, `QuotaSufficient`, ...) report individual settings.
+- `status.observedGeneration` tells you whether the operator has seen your latest change;
+  each condition also carries the generation it was evaluated for.
+- On an `S3Tenant`, **`Bound`** turns `True` once its account and credentials exist (phase
+  `Pending` until then), **`AccountReady`** tells you whether the account is usable right
+  now, and **`ConfigurationSynced`** whether it has applied your latest spec.
+- An `S3Bucket` or `S3Access` waits for its `S3Tenant` to be `Bound`: you can apply a tenant,
+  its buckets and accesses in one go, and they report `TenantReady=False` with reason
+  `TenantNotBound` (phase `Pending`) until the tenant is ready for them.
+
+`kubectl get` shows `READY` for every kind, and `PHASE` for tenants and accounts; `-o wide` adds
+the details and the `REASON` and `MESSAGE` of the `Ready` condition. Wait for a resource with:
+
+```bash
+kubectl wait --for=condition=Ready s3tenant/my-tenant --timeout=5m
+```
+
+The `phase` field is kept as a short summary for humans; scripts and tools should use
+conditions. The namespaced `S3Tenant` only shows what tenant users need (quota, usage,
+regions, endpoints, credential Secrets); the account's life cycle details (backend name,
+deletion policy, retention, root credentials) stay on the cluster-scoped `S3TenantAccount`.
+
+See [Status and Conditions](../docs/architecture/status-conditions.md) for the full list per
+kind and the mapping from the condition types older versions used (`ReconcileSucceeded` is
+now `Synced`; `BackingResourceReady` and `Pending` were replaced by `StorageGridReady`,
+`TenantReady` and `Bound`).
+
 ## Installation
 
 ### Prerequisites
@@ -340,13 +383,13 @@ An interrupted tenant creation does not lead to a second tenant. The root passwo
 The `S3TenantAccount` supports deletion policies (configured via `status.tenantDeletionPolicy`) that control what happens to the StorageGrid tenant when the S3Tenant is deleted:
 
 - **`Delete`**: Completely removes the tenant from StorageGrid backend (default for new accounts)
-- **`Retain`**: Unbinds the S3Tenant but keeps the S3TenantAccount available for re-claiming. The account emits events and conditions to indicate it was retained. Transitions back to `PhaseReady`.
-- **`RetainThenDelete`**: Retains for a configured duration, then deletes
+- **`Retain`**: Unbinds the S3Tenant but keeps the S3TenantAccount available for re-claiming. The account emits events and a `Retained` condition to indicate it was retained. Transitions back to phase `Available`.
+- **`RetainThenDelete`**: Retains for a configured duration, then deletes. `kubectl get s3tenantaccounts -o wide` shows the deletion time as `RETAIN UNTIL`.
 
 **When using `Retain` policy for claimed accounts:**
 1. The S3Tenant is deleted
 2. The S3TenantAccount's `spec.s3TenantRef` is cleared (unbinding)
-3. The account is reset to PhaseReady
+3. The account returns to phase `Available`
 4. The account becomes available for claiming by a new S3Tenant
 5. Operator-managed secrets remain intact (unlike full tenant deletion)
 6. The tenant in StorageGrid continues operating normally
@@ -514,23 +557,38 @@ When an S3Tenant attempts to claim an S3TenantAccount, the following validations
 
 #### Account Lifecycle States
 
-S3TenantAccount resources progress through these phases:
+Like a PersistentVolume, an S3TenantAccount's phase tracks the binding, not health. Whether
+the account is usable right now is in `READY` and `REASON`.
 
-- **PhaseReady**: Account exists in StorageGrid but is not bound to any S3Tenant (available for claiming)
-- **PhaseBound**: Account is actively bound to an S3Tenant (spec and status refs are set)
-- **PhaseRetainThenDelete**: S3Tenant was deleted with RetainThenDelete policy, waiting for retention period to expire
-- **PhaseDeleting**: Account is being deleted from StorageGrid
+- **`Pending`**: The tenant does not exist in StorageGrid yet
+- **`Available`**: The tenant exists and no S3Tenant is bound (available for claiming)
+- **`Bound`**: An S3Tenant is bound to the account
+- **`Deleting`**: The account is being deleted
 
 **State Transitions:**
 ```
-Available (PhaseReady) 
+Pending
+  ↓ (tenant created or imported in StorageGrid)
+Available
   ↓ (S3Tenant claims via s3TenantAccountRef)
-Bound (PhaseBound)
-  ↓ (S3Tenant deleted with Retain policy)
-Available (PhaseReady)  [ConditionTypeRetained = True for observability]
+Bound
+  ↓ (S3Tenant deleted with Retain or RetainThenDelete policy)
+Available  [Retained condition; RETAIN UNTIL shows when RetainThenDelete deletes it]
 ```
 
-**Note:** When an S3Tenant is deleted with Retain policy, the account returns directly to PhaseReady (unbound and available). The `ConditionTypeRetained` condition remains True to indicate the account came from a deleted tenant, providing an audit trail.
+A retained account keeps a `Retained` condition whose reason is the policy (`Retain` or
+`RetainThenDelete`), until an S3Tenant claims it again:
+
+```console
+$ kubectl get s3tenantaccounts
+NAME                READY   PHASE       S3TENANT      BACKEND NAME   CAPACITY   DELETION POLICY    AGE
+s3tenant-4f1c2a9e   True    Bound       team-a/main   team-a-main    100Gi      RetainThenDelete   121d
+s3tenant-a320ce35   True    Available                 team-b-logs    50Gi       RetainThenDelete   121d
+s3tenant-9b7d44c1   False   Deleting                  team-c-old     10Gi       Delete             130d
+```
+
+`-o wide` adds `RETAIN UNTIL` (here `2026-12-18T14:03:50Z` for `s3tenant-a320ce35`), the backend
+details and the `REASON` and `MESSAGE` of the `Ready` condition.
 
 **Important Notes on Deletion:**
 
@@ -540,8 +598,8 @@ Available (PhaseReady)  [ConditionTypeRetained = True for observability]
   - The deletion policy is determined by the S3TenantAccount's configuration
 
 - **Deleting an S3TenantAccount** (cluster-scoped):
-  - If the account is bound (PhaseBound), deletion is blocked until the S3Tenant is deleted first
-  - If the account is available (PhaseReady), it can be deleted directly
+  - If the account is bound (phase `Bound`), deletion is blocked until the S3Tenant is deleted first
+  - If the account is available (phase `Available`), it can be deleted directly
   - Deletes the tenant from StorageGrid according to its deletion policy
 
 > [!WARNING]
@@ -658,9 +716,10 @@ Buckets have the following lifecycle phases:
   cleanup. The `Deleting` condition carries the reason; a drain running while the bucket
   terminates is reported by the `Draining` condition and `status.drainStatus`.
 
-Monitor bucket phase:
+Monitor a bucket (`READY`/`REASON` come from the `Ready` condition):
 ```bash
-kubectl get s3bucket my-bucket -o jsonpath='{.status.phase}'
+kubectl get s3bucket my-bucket
+kubectl wait --for=condition=Ready s3bucket/my-bucket --timeout=5m
 ```
 
 #### Bucket S3 Object Lock
@@ -834,19 +893,19 @@ how Kubernetes protects a PersistentVolumeClaim that is still in use: the object
 While a deletion is blocked, the resource reports what it is waiting for:
 
 ```bash
-$ kubectl get s3tenant my-tenant
-NAME        PHASE      READY   AGE
-my-tenant   Deleting   False   4h
+$ kubectl get s3tenant my-tenant -o wide
+NAME        READY   PHASE      ...   AGE   ...   REASON              MESSAGE
+my-tenant   False   Deleting   ...   4h    ...   WaitingForBuckets   Waiting for S3Buckets to be deleted: logs, backups
 
 $ kubectl describe s3tenant my-tenant
 Status:
   Phase: Deleting
   Conditions:
     Type: Deleting            Status: True   Reason: WaitingForBuckets
-      Message: Waiting for 2 linked S3Bucket(s) to be deleted: [logs, backups]
+      Message: Waiting for S3Buckets to be deleted: logs, backups
 ```
 
-A blocked deletion is progress, not an error: `ReconcileSucceeded` stays `True` and the reason
+A blocked deletion is progress, not an error: `Synced` stays `True` and the reason
 on the `Deleting` condition explains what is outstanding. The operator re-checks on a bounded
 schedule and reacts immediately when the blocker clears.
 
@@ -967,8 +1026,7 @@ These tags enable:
 **Step 1: Ensure the S3Tenant exists and is ready**
 
 ```bash
-kubectl get s3tenant my-tenant -o jsonpath='{.status.phase}'
-# Should output: Bound
+kubectl wait --for=condition=Ready s3tenant/my-tenant --timeout=5m
 ```
 
 **Step 2: Create an S3Bucket with the import annotation**
@@ -1052,7 +1110,7 @@ metadata:
 #### Important Notes
 
 > [!NOTE]
-> **Import Annotation is Create-Only**: The `bucket.s3.bedag.ch/import-bucket-name` annotation is only processed during initial bucket reconciliation. Once the bucket is imported (ConditionTypeCreated = True), the annotation is automatically removed.
+> **Import Annotation is Create-Only**: The `bucket.s3.bedag.ch/import-bucket-name` annotation is only processed during initial bucket reconciliation. Once the bucket is imported (`Created` condition True), the annotation is automatically removed.
 
 > [!NOTE]
 > **Region Must Match**: The `spec.region` field must match the bucket's actual region in StorageGrid. If not specified, it will be auto-detected from the tenant's default region.
@@ -1147,12 +1205,12 @@ Policies show their readiness and version in `kubectl get`:
 
 ```bash
 kubectl get globals3policies
-# NAME    AGE   READY   VERSION
-# admin   5m    true    2024-01-01
+# NAME    READY   VERSION      AGE
+# admin   True    2024-01-01   5m
 
 kubectl get s3policies
-# NAME       AGE   READY   VERSION
-# readonly   5m    true    2024-01-01
+# NAME       READY   VERSION      AGE
+# readonly   True    2024-01-01   5m
 ```
 
 A policy is `Ready` once it has been successfully rendered into an S3 policy document. If rendering fails, an event is emitted and the `Ready` condition is set to `False`.
@@ -1231,11 +1289,11 @@ Monitor your S3Access resources:
 
 ```bash
 kubectl get s3accesses
-# NAME            BUCKET      CONNECTIONDETAILS                   STATUS   AGE
-# my-app-access   my-bucket   s3access-my-app-access-connection-details    Ready    5m
+# NAME            READY   BUCKET      SECRET                                      AGE
+# my-app-access   True    my-bucket   s3access-my-app-access-connection-details   5m
 ```
 
-Lifecycle phases:
+Lifecycle phases (`status.phase`):
 - **Pending**: Initial setup or policy update in progress
 - **Ready**: Fully reconciled with the most recent policy applied
 - **Failed**: Reconciliation error, check conditions for details

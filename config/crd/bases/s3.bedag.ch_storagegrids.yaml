@@ -18,17 +18,36 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - description: The current readiness state of the StorageGrid
-      jsonPath: .status.ready
+    - description: Whether the StorageGrid is ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
+      type: string
+    - description: Whether S3 Object Lock is enabled grid-wide
+      jsonPath: .status.s3ObjectLockAvailable
+      name: Object Lock
       type: boolean
-    - description: Deletion policy by default for tenants
+    - description: Default deletion policy for tenants
       jsonPath: .status.defaultTenantDeletionPolicy.policy
-      name: DeletionPolicy
+      name: Deletion Policy
       type: string
     - jsonPath: .metadata.creationTimestamp
-      name: AGE
+      name: Age
       type: date
+    - description: Management API endpoint
+      jsonPath: .spec.managementEndpoint
+      name: Endpoint
+      priority: 1
+      type: string
+    - description: Why the StorageGrid is (not) ready
+      jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      priority: 1
+      type: string
+    - description: Details of the Ready condition
+      jsonPath: .status.conditions[?(@.type=='Ready')].message
+      name: Message
+      priority: 1
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -314,9 +333,8 @@ spec:
             properties:
               conditions:
                 description: |-
-                  Track StorageGrid conditions.
-                  Track s3Tenant conditions.
-                  Conditions is an array of conditions.
+                  Conditions describe the current state of the grid. Ready summarizes Synced and
+                  Reachable; S3ObjectLockSupported reports the grid-wide S3 Object Lock capability.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -371,22 +389,26 @@ spec:
                   - status
                   - type
                   type: object
+                maxItems: 32
                 type: array
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
               defaultBucketRegion:
-                description: DefaultRegion for buckets created in the StorageGrid.
+                description: DefaultBucketRegion is the region buckets use when neither
+                  they nor their tenant set one.
                 type: string
               defaultMaxRetentionInDays:
                 description: |-
-                  Currently active default S3 Object Lock retention ceiling in days, applied to tenants
-                  that do not set spec.s3ObjectLock.maxRetentionInDays themselves.
+                  DefaultMaxRetentionInDays is the S3 Object Lock retention ceiling in days in effect for
+                  tenants that do not set spec.s3ObjectLock.maxRetentionInDays themselves.
                 format: int32
                 type: integer
               defaultTenantDeletionPolicy:
                 default: {}
-                description: Currently active tenant deletion policy.
+                description: |-
+                  DefaultTenantDeletionPolicy is the deletion policy in effect for tenant accounts that
+                  do not set their own.
                 properties:
                   policy:
                     default: Retain
@@ -413,28 +435,35 @@ spec:
                     - message: retentionDuration must not exceed 30 days
                       rule: duration(self) <= duration('720h')
                 type: object
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation the controller
+                  last reconciled.
+                format: int64
+                type: integer
               ready:
                 default: false
-                description: Displays whether the StorageGrid is ready or not.
+                description: Ready mirrors the status of the Ready condition, which
+                  tools should prefer.
                 type: boolean
               regions:
-                description: list of available regions for tenants.
+                description: Regions lists the regions configured on the grid.
                 items:
                   type: string
                 type: array
               s3ObjectLockAvailable:
                 default: false
                 description: |-
-                  S3ObjectLockAvailable indicates whether S3 Object Lock is enabled grid-wide.
-                  nil means the capability has not yet been probed (or last probe failed and no prior value exists).
-                  Derived from /grid/compliance-global complianceEnabled.
+                  S3ObjectLockAvailable reports whether S3 Object Lock is enabled grid-wide. It is unset
+                  until the capability has been probed successfully; the S3ObjectLockSupported condition
+                  carries the details.
                 type: boolean
               usage:
-                description: Usage of the StorageGrid summarizes the usage of all
-                  tenants.
+                description: Usage summarizes the grid's tenants.
                 properties:
                   tenantCount:
-                    description: total tenants linked to the StorageGrid.
+                    description: |-
+                      TenantCount is reserved for the number of tenants on the grid. The operator does not
+                      populate it yet.
                     type: integer
                 type: object
             type: object

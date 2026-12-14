@@ -130,3 +130,47 @@ func TestPatchStatusIgnoresDeletedObject(t *testing.T) {
 		t.Errorf("a status patch for a deleted object must not fail, got %v", err)
 	}
 }
+
+// A reconcile that patches status mid-way (as tenant creation does) holds a newer
+// resourceVersion than its base. If another controller updates the object in between, the
+// final status patch must still land: a lost write dropped values set only once, such as
+// the ID of the admin access key.
+func TestPatchStatusSurvivesConcurrentUpdate(t *testing.T) {
+	ctx := context.Background()
+	patches := 0
+	c := statusClient(t, &patches, grid())
+
+	obj := &s3v1alpha1.StorageGrid{}
+	if err := c.Get(ctx, client.ObjectKey{Name: "sg"}, obj); err != nil {
+		t.Fatal(err)
+	}
+	base := obj.DeepCopy()
+
+	midway := obj.DeepCopy()
+	obj.Status.Regions = []string{"eu"}
+	if err := c.Status().Patch(ctx, obj, client.MergeFrom(midway)); err != nil {
+		t.Fatal(err)
+	}
+
+	other := &s3v1alpha1.StorageGrid{}
+	if err := c.Get(ctx, client.ObjectKey{Name: "sg"}, other); err != nil {
+		t.Fatal(err)
+	}
+	other.Annotations = map[string]string{"changed": "elsewhere"}
+	if err := c.Update(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+
+	obj.Status.Regions = []string{"eu", "ch"}
+	if err := PatchStatus(ctx, c, obj, base); err != nil {
+		t.Fatalf("status patch after a concurrent update failed: %v", err)
+	}
+
+	stored := &s3v1alpha1.StorageGrid{}
+	if err := c.Get(ctx, client.ObjectKey{Name: "sg"}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Status.Regions) != 2 || stored.Annotations["changed"] != "elsewhere" {
+		t.Errorf("stored regions %v and annotations %v, want both writes kept", stored.Status.Regions, stored.Annotations)
+	}
+}

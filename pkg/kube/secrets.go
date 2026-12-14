@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
@@ -206,17 +207,11 @@ func DeleteSecret(ctx context.Context, k8sClient client.Client, namespace string
 func AddSecretFinalizer(ctx context.Context, k8sClient client.Client, namespace string, secretName string) error {
 	log := log.FromContext(ctx).WithValues("func", "AddSecretFinalizer")
 
-	secret := &corev1.Secret{}
-	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: secretName}, secret); err != nil {
-		return fmt.Errorf("failed to get secret %s/%s for adding finalizer: %w", namespace, secretName, err)
-	}
-
-	if controllerutil.ContainsFinalizer(secret, SecretFinalizer) {
-		return nil
-	}
-
-	controllerutil.AddFinalizer(secret, SecretFinalizer)
-	if err := k8sClient.Update(ctx, secret); err != nil {
+	// A strategic merge patch adds to metadata.finalizers without reading the secret first:
+	// right after creating it, the cached client may not know it yet.
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: secretName}}
+	patch := []byte(fmt.Sprintf(`{"metadata":{"finalizers":[%q]}}`, SecretFinalizer))
+	if err := k8sClient.Patch(ctx, secret, client.RawPatch(types.StrategicMergePatchType, patch)); err != nil {
 		return fmt.Errorf("failed to add finalizer to secret %s/%s: %w", namespace, secretName, err)
 	}
 

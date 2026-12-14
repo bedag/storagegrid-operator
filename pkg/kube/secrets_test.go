@@ -21,8 +21,12 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 func TestFetchSecretsRejectMissingKeys(t *testing.T) {
@@ -52,5 +56,32 @@ func TestFetchSecretsRejectMissingKeys(t *testing.T) {
 	}
 	if a, s, err := FetchKeyPairFromSecret(ctx, c, "ns", "good"); err != nil || a != "ak" || s != "sk" {
 		t.Errorf("got %q %q %v", a, s, err)
+	}
+}
+
+// Right after a Secret is created, the manager's cache may not know it yet. Adding the
+// finalizer must not depend on reading it back, and must keep finalizers set by others.
+func TestAddSecretFinalizerDoesNotReadTheCache(t *testing.T) {
+	ctx := context.Background()
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "keys", Namespace: "ns", Finalizers: []string{"other/finalizer"}}}
+	c := fake.NewClientBuilder().WithObjects(secret).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			return apierrors.NewNotFound(corev1.Resource("secrets"), key.Name)
+		},
+	}).Build()
+
+	for range 2 {
+		if err := AddSecretFinalizer(ctx, c, "ns", "keys"); err != nil {
+			t.Fatalf("AddSecretFinalizer: %v", err)
+		}
+	}
+
+	list := &corev1.SecretList{}
+	if err := c.List(ctx, list); err != nil || len(list.Items) != 1 {
+		t.Fatalf("listing secrets: %v, %d items", err, len(list.Items))
+	}
+	stored := &list.Items[0]
+	if !controllerutil.ContainsFinalizer(stored, SecretFinalizer) || !controllerutil.ContainsFinalizer(stored, "other/finalizer") || len(stored.Finalizers) != 2 {
+		t.Errorf("finalizers %v, want the other finalizer and %s once", stored.Finalizers, SecretFinalizer)
 	}
 }

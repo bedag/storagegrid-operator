@@ -1702,6 +1702,10 @@ func (r *S3TenantAccountReconciler) createS3AdminKeypair(ctx context.Context, rc
 		}
 	}
 
+	// Record the key at once: the keys exist on the grid now, and once their Secret exists no
+	// later reconcile creates them again, so a failure below must not lose the ID.
+	rctx.Account.Status.S3AdminAccessKeyId = accessKeyId
+
 	// if tenantref is set use this as owner instead.
 	var owner metav1.Object
 	ownerKind := rctx.Account.Kind
@@ -1723,8 +1727,6 @@ func (r *S3TenantAccountReconciler) createS3AdminKeypair(ctx context.Context, rc
 		log.Error(err, "Failed to add finalizer to S3 admin keys secret")
 		return err
 	}
-
-	rctx.Account.Status.S3AdminAccessKeyId = accessKeyId
 
 	return nil
 }

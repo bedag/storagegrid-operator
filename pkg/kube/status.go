@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -56,9 +57,18 @@ func PatchStatus(ctx context.Context, c client.Client, obj, base client.Object) 
 	if err := json.Unmarshal(data, &changed); err != nil {
 		return fmt.Errorf("failed to read status patch: %w", err)
 	}
-	if _, ok := changed["status"]; !ok {
+	status, ok := changed["status"]
+	if !ok {
 		return nil
 	}
 
-	return client.IgnoreNotFound(c.Status().Patch(ctx, obj, patch))
+	// Send only the status. The full diff also carries metadata.resourceVersion, which the API
+	// server treats as a precondition: a reconcile that patched status mid-way and then lost a
+	// race with another writer would drop the whole status write.
+	body, err := json.Marshal(map[string]json.RawMessage{"status": status})
+	if err != nil {
+		return fmt.Errorf("failed to build status patch: %w", err)
+	}
+
+	return client.IgnoreNotFound(c.Status().Patch(ctx, obj, client.RawPatch(types.MergePatchType, body)))
 }

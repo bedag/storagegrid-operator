@@ -52,6 +52,8 @@ type fakeGrid struct {
 	tenants  []models.Tenant
 	creates  int
 	requests int
+	// updates holds every tenant the operator sent with a PUT.
+	updates []models.Tenant
 	// unavailable makes every tenant lookup by ID answer 503, as a grid in trouble would.
 	unavailable bool
 }
@@ -111,6 +113,11 @@ func (f *fakeGrid) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
+	case strings.HasPrefix(r.URL.Path, "/api/v4/grid/accounts/") && r.Method == http.MethodPut:
+		var t models.Tenant
+		_ = json.NewDecoder(r.Body).Decode(&t)
+		f.updates = append(f.updates, t)
+		reply(t)
 	case r.URL.Path == "/api/v4/org/users":
 		reply([]models.User{})
 	default:

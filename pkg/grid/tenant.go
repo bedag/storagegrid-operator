@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -119,6 +120,14 @@ func FormatTenantMetadata(metadata map[string]string) string {
 		description = fmt.Sprintf("%s\n%s:%s ", description, key, value)
 	}
 	return description
+}
+
+// SameTenantMetadata reports whether two descriptions carry the same metadata. The line order
+// does not count, because FormatTenantMetadata writes the lines in Go's random map order.
+func SameTenantMetadata(a, b string) bool {
+	aMetadata, aErr := ParseTenantMetadata(a)
+	bMetadata, bErr := ParseTenantMetadata(b)
+	return aErr == nil && bErr == nil && maps.Equal(aMetadata, bMetadata)
 }
 
 // ParseTenantMetadata extracts the metadata FormatTenantMetadata wrote into a description.

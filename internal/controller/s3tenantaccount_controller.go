@@ -815,7 +815,7 @@ func (r *S3TenantAccountReconciler) reconcileTenantName(ctx context.Context, rct
 	// combine prefix and name, shortened to what StorageGrid accepts.
 	tenantName = grid.BackendTenantName(prefix + tenantName)
 
-	if rctx.Account.Status.DesiredTenantBackendName != &tenantName {
+	if ptr.Deref(rctx.Account.Status.DesiredTenantBackendName, "") != tenantName {
 		log.V(1).Info(fmt.Sprintf("Setting desired tenant backend name %s", tenantName))
 		rctx.Account.Status.DesiredTenantBackendName = &tenantName
 	}
@@ -857,8 +857,8 @@ func (r *S3TenantAccountReconciler) reconcileTenantDescription(ctx context.Conte
 
 	descriptionStr := r.buildTenantDescription(rctx)
 
-	// update description if changed.
-	if &rctx.Account.Status.Description != &descriptionStr {
+	// Compare the metadata against what the backend holds, so edits made in StorageGrid are undone too.
+	if !grid.SameTenantMetadata(ptr.Deref(rctx.BackendTenant.Description, ""), descriptionStr) {
 		log.V(1).Info(fmt.Sprintf("Setting tenant description to %s", descriptionStr))
 		r.emitEvent(rctx, corev1.EventTypeNormal, EventTenantUpdating,
 			"Updating tenant description and metadata")
@@ -876,6 +876,7 @@ func (r *S3TenantAccountReconciler) reconcileTenantDescription(ctx context.Conte
 		rctx.Account.Status.Description = descriptionStr
 	} else {
 		log.V(1).Info("Tenant description is already up to date, skipping update")
+		rctx.Account.Status.Description = ptr.Deref(rctx.BackendTenant.Description, "")
 	}
 
 	return nil
@@ -910,7 +911,6 @@ func (r *S3TenantAccountReconciler) buildTenantDescription(rctx *accountReconcil
 	description["cluster"] = r.clusterName(rctx)
 	description["cr_name"] = rctx.Account.Name
 	description["kubernetes_namespace"] = namespace
-	description["last_reconciled"] = time.Now().Format(time.RFC3339)
 
 	return grid.FormatTenantMetadata(description)
 }
